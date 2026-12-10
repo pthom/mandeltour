@@ -1,4 +1,4 @@
-"""Runs mandeltour: plays the tour, opens the explanations and the advanced panel, then quits. Checks that the
+"""Runs mandeltour: plays the tour, opens the explanations, the facts and the advanced panel, then quits. Checks that the
 tour drew on the GPU, loaded the wheel's kernels, and keeps my places in the user's settings folder.
 
     uv run --python 3.13 --with dist/mandeltour-<version>-<tag>.whl python tests/run_tour.py
@@ -22,6 +22,8 @@ from imgui_bundle import hello_imgui  # noqa: E402
 PLAY_SECONDS = 8.0  # the tour plays this long, then each panel shows for a second
 PANELS = [lambda state: setattr(state, "notes_open", True),  # the explanations, beside the picture
           lambda state: setattr(state, "notes_open", False),
+          lambda state: setattr(state, "facts_open", True),  # the facts, with their pictures
+          lambda state: setattr(state, "facts_open", False),
           lambda state: setattr(state, "advanced_open", True)]
 
 

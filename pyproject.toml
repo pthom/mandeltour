@@ -1,6 +1,6 @@
 [project]
 name = "mandeltour"
-version = "0.1.1"
+version = "0.1.2"
 description = "A guided tour of the Mandelbrot set, down to a zoom of 10^28, with a story at each view."
 readme = "README.md"
 license = "MIT"

@@ -88,6 +88,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import webbrowser
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from decimal import Decimal, getcontext
@@ -97,6 +98,7 @@ from typing import Any, Callable, Iterator
 import numpy as np
 from imgui_bundle import (em_size, hello_imgui, icons_fontawesome_6, imgui, imgui_kit, imgui_touch, immapp, immvision,
                           rich_md)
+from mandel_facts import FACTS, GROUPS, PICTURES
 
 START_TRIP = "The Sun King"  # the tour that plays when the page opens ("": none)
 THREADS = os.cpu_count() or 4  # the bands of rows computed at once by the C++ engines (in a browser: one)
@@ -455,11 +457,21 @@ BUILT_IN_PLACES = [
         (1e-287, 2000, "The end of the road",
          "Perturbation keeps a double's 16 digits at any depth. But a double can't hold numbers below about "
          "10^-308, so the pixels' tiny differences would vanish. This is as deep as this page goes.")]),
+    ("The neck where π hides", ("-0.75", "0.05"), [
+        (0.3, 1000, "The neck where π hides",
+         "At c = -0.75 + ε·i, the number of steps before z escapes gives a good approximation of π. "
+         "For ε = 0.00001, we have 314 160 steps. As ε gets smaller, we get more digits of π!")]),
 ]
 
 
 # Trips by Pascal Thomet, made with the card's bookmark button: views in the format of my_places.json
 BUILT_IN_VIEWS: list[dict[str, Any]] = [
+    {"name": "The Fibonacci bulbs", "width": 0.6, "iterations": 500, "re": "-0.30", "im": "0.60",
+     "short": "The Fibonacci bulbs",
+     "sentence": "The bulb with 3 spokes has period 3. Between two bulbs sits a bulb whose period is their sum: 2, 3, "
+                 "5, 8, 13..."},
+    {"name": "The Fibonacci bulbs", "width": 0.4, "iterations": 500, "re": "-0.11", "im": "0.80",
+     "short": "The 1/3 bulb", "sentence": "The 1/3 bulb, and its antenna with 3 spokes."},
     {"name": "Needle Deep Dive", "width": 3.4, "iterations": 300,
      "re": "-0.60000000",
      "im": "0.00000000",
@@ -749,6 +761,10 @@ class State:
         self.advanced_open = False  # the advanced panel, above the bar
         self.advanced_size = imgui.ImVec2(em_size(24), em_size(14))  # its size, measured at the last frame
         self.help_resumes = False  # the help card paused the tour: it plays again when the card closes
+        self.facts_open = False  # the facts page, over the whole window
+        self.picker_hint_at: float | None = None  # when the hint for the tour picker showed
+        self.picker_rect = (imgui.ImVec2(0, 0), imgui.ImVec2(0, 0))  # the tour picker, at the last frame
+        self.facts_resume = False  # it paused the tour: the tour plays again when the page closes
         self.popup_seen_at: dict[str, float] = {}  # for each popup, the last time it was open
         self.press_closed_popup: dict[str, bool] = {}  # for each popup: the press on its button closed it
         self.gpu_ref: tuple[Decimal, Decimal, int, float] | None = None  # the GPU's reference orbit: its point,
@@ -960,6 +976,12 @@ SUBTITLE_LINES = 3  # on a phone, a view's story shows this many lines, then "mo
 SUBTITLE_FADE_OUT = 0.3  # seconds: a subtitle fades out when a journey starts
 SUBTITLE_FADE_IN = 0.5  # and the next one fades in once it arrived
 HELP_EM = 26  # the help card's width, in em
+FACTS_EM = 44  # the facts page's column, at most, in em: about 90 characters
+FACT_PICTURE_EM = 13  # a fact's picture beside its text, in em. On a narrow column: above it, as wide as the card.
+FACT_PICTURE_BESIDE_EM = 32  # the column's width from which the pictures go beside the texts, in em
+FACT_PICTURE_RATIO = 0.625  # a fact's picture is at most this high, for its width: a portrait gets narrower
+PICKER_HINT_SECONDS = 6.0  # at the end of the first tour, "Pick another tour here" shows this long, or until a tap
+PICKER_HINT_PREF = "tour_picker_hint_done"  # a lasting pref: the hint was shown, or the visitor found the picker
 POPUP_CLOSE_FRAMES = 5  # a press on a popup's button within this many frames after the popup was open closed it
 
 
@@ -1051,6 +1073,9 @@ def picture(size: imgui.ImVec2) -> tuple[imgui.ImVec2, int, int]:
             before = state.stop
             state.step(1)
             state.playing = state.stop != before  # the last view: the trip is over
+            if not state.playing and not picker_known():  # the end of the first tour: where the others are
+                state.picker_hint_at = imgui.get_time()
+                remember_picker_known()
         state.playing = state.playing and state.stop is not None
 
     # The strategy: Automatic follows the depth (the GPU while float32 holds, then the fastest CPU engine that is
@@ -1597,6 +1622,8 @@ def places_menu(popup: str, place: str) -> None:
     assert state is not None
     if not begin_popup(popup):
         return
+    if not picker_known():  # the visitor found the picker: no hint for it
+        remember_picker_known()
     for title, tours in (("Tours", True), ("Places", False)):
         heading(title)
         for name, _point, zooms in PLACES:
@@ -1623,6 +1650,8 @@ def places_menu(popup: str, place: str) -> None:
         if not state.go_to_text(imgui.get_clipboard_text() or ""):
             state.paste_failed_at = imgui.get_time()
     imgui.set_item_tooltip("Go to a location copied as text with \"Copy its location\", in Advanced")
+    if imgui.selectable(f"{icons_fontawesome_6.ICON_FA_LIGHTBULB}  Facts about the Mandelbrot set", False)[0]:
+        state.facts_open, state.facts_resume, state.playing = True, state.playing, False
     imgui.end_popup()
 
 
@@ -1813,6 +1842,7 @@ def player_bar(top_left: imgui.ImVec2, w: int, h: int, narrow: bool) -> tuple[fl
         imgui.same_line()
         on_row()
         menu_button(place, "places")
+        state.picker_rect = (imgui.get_item_rect_min(), imgui.get_item_rect_max())
         places_menu("places", place)
     if imgui.get_time() - state.paste_failed_at < 3:
         imgui.set_tooltip("The clipboard holds no location (a text with re=, im= and width=).")
@@ -1988,6 +2018,7 @@ def tour_chip(top_left: imgui.ImVec2, right_end: float) -> float:
         shown = shown[:-2].rstrip() + "…"
     begin_over_picture("##tour chip", imgui.ImVec2(top_left.x + margin, top_left.y + margin))
     menu_button(shown, "places", upwards=False)
+    state.picker_rect = (imgui.get_item_rect_min(), imgui.get_item_rect_max())
     places_menu("places", place)
     if step:
         imgui.same_line()
@@ -2270,6 +2301,193 @@ def explanations() -> None:
         imgui.end_tab_bar()
 
 
+def go_to_view(place: str, short: str) -> None:
+    """To a view of a place of the tour, by its short name (the first view if none has it)"""
+    state = STATE
+    assert state is not None
+    zooms = next((zooms for name, _point, zooms in PLACES if name == place), None)
+    if zooms is None:
+        return
+    index = next((k for k, zoom in enumerate(zooms) if zoom[2] == short), 0)
+    width, max_iter, _short, _story, point = zooms[index]
+    state.playing = False
+    state.go_to((*point, width), max_iter, place, stop=index)
+
+
+def source_link(label: str, url: str) -> None:
+    """A source as a link that wraps, opened in a new tab by a tap or a click: in a browser the touch layer opens it
+    from the tap's own handler (a browser opens no tab from Dear ImGui's frame loop)"""
+    if not url:  # a reference with no link
+        imgui.push_style_color(imgui.Col_.text, imgui.get_style_color_vec4(imgui.Col_.text_disabled))
+        imgui.text_wrapped(label)
+        imgui.pop_style_color()
+        return
+    imgui.push_style_color(imgui.Col_.text, rich_md.link_color())
+    imgui.text_wrapped(label)
+    imgui.pop_style_color()
+    top_left, bottom_right = imgui.get_item_rect_min(), imgui.get_item_rect_max()
+    if imgui.is_mouse_hovering_rect(top_left, bottom_right):
+        imgui.set_mouse_cursor(imgui.MouseCursor_.hand)
+    if not imgui_touch.set_rect_opens_url(top_left, bottom_right, url) and \
+            imgui.is_mouse_hovering_rect(top_left, bottom_right) and imgui.is_mouse_released(0):
+        webbrowser.open(url)  # on the desktop
+
+
+FACT_TEXTURES: dict[str, hello_imgui.ImageAndSize] = {}  # the facts' pictures, by file: loaded once
+
+
+def printout(text: str, width: float) -> None:
+    """A 1980-style printout: the text in a monospace font on paper, scaled to this width"""
+    lines = text.strip("\n").splitlines()
+    code = rich_md.get_code_font()
+    imgui.push_font(code.font, code.size)
+    size = code.size * width / max(imgui.calc_text_size(max(lines, key=len)).x, 1.0)
+    imgui.pop_font()
+    imgui.push_font(code.font, size)
+    line_height = imgui.get_font_size()  # as drawn, with the DPI's scale
+    top_left, draw_list = imgui.get_cursor_screen_pos(), imgui.get_window_draw_list()
+    draw_list.add_rect_filled(top_left, (top_left.x + width, top_left.y + len(lines) * line_height),
+                              imgui.IM_COL32(246, 243, 232, 255))
+    for k, line in enumerate(lines):
+        draw_list.add_text((top_left.x, top_left.y + k * line_height), imgui.IM_COL32(30, 30, 30, 255), line)
+    imgui.pop_font()
+    imgui.dummy((width, len(lines) * line_height))
+
+
+def fact_picture(picture_id: str, width: float) -> None:
+    """A fact's picture, this wide, and its credit under it"""
+    picture = PICTURES[picture_id]
+    if picture.file.endswith(".txt"):
+        printout((HERE / picture.file).read_text(), width)
+    else:
+        if picture.file not in FACT_TEXTURES:
+            FACT_TEXTURES[picture.file] = hello_imgui.image_and_size_from_encoded_data(
+                (HERE / picture.file).read_bytes(), picture.file)
+        image = FACT_TEXTURES[picture.file]
+        height = min(width * image.size.y / max(image.size.x, 1.0), width * FACT_PICTURE_RATIO)  # a portrait: lower
+        imgui.image(imgui.ImTextureRef(image.texture_id), (height * image.size.x / max(image.size.y, 1.0), height))
+    imgui.push_font(None, imgui.get_style().font_size_base * 0.75)
+    imgui.push_text_wrap_pos(imgui.get_cursor_pos_x() + width)
+    imgui.text_disabled(picture.credit)
+    imgui.pop_text_wrap_pos()
+    imgui.pop_font()
+
+
+def facts_page() -> None:
+    """Facts about the Mandelbrot set (mandel_facts.py), over the whole window, by group: each one with its sources,
+    and "Go there" when the tour has its view. The x, or Escape, gives the tour back."""
+    state = STATE
+    assert state is not None
+    available = imgui.get_content_region_avail()
+    base, bold = imgui.get_style().font_size_base, rich_md.get_font(rich_md.MarkdownFontSpec(bold_=True)).font
+    imgui.begin_child("##facts", available)  # the whole page scrolls
+    column = min(imgui.get_content_region_avail().x, em_size(FACTS_EM))  # a column to read, centered
+    imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + (imgui.get_content_region_avail().x - column) / 2)
+    imgui.begin_child("##facts column", (column, 0), imgui.ChildFlags_.auto_resize_y)
+    close = imgui.get_frame_height() * 1.2
+    imgui.push_font(bold, base * 1.3)
+    imgui.text_wrapped("Facts about the Mandelbrot set")
+    imgui.pop_font()
+    imgui.same_line(column - close)
+    if imgui.button(f"{icons_fontawesome_6.ICON_FA_XMARK}##close facts", (close, close)) or \
+            imgui.is_key_pressed(imgui.Key.escape):
+        state.facts_open, state.playing = False, state.facts_resume
+    imgui.set_item_tooltip("Back to the tour")
+    imgui.text_disabled("Each one checked against its sources.")
+    card = imgui.ChildFlags_.borders | imgui.ChildFlags_.auto_resize_y | imgui.ChildFlags_.always_use_window_padding
+    for group in GROUPS:
+        imgui.dummy((0, em_size(0.4)))
+        imgui.push_font(bold, base * 1.15)
+        imgui.text_wrapped(group)
+        imgui.pop_font()
+        for fact in (fact for fact in FACTS if fact.group == group):
+            imgui.push_style_color(imgui.Col_.child_bg, imgui.get_style_color_vec4(imgui.Col_.frame_bg))
+            imgui.begin_child(f"##fact {fact.id}", (0, 0), card)
+            imgui.pop_style_color()
+            beside = fact.picture in PICTURES and column >= em_size(FACT_PICTURE_BESIDE_EM)
+            if fact.picture in PICTURES and not beside:  # above the text, as wide as the card
+                fact_picture(fact.picture, imgui.get_content_region_avail().x)
+            shift = em_size(FACT_PICTURE_EM) + imgui.get_style().item_spacing.x * 2 if beside else 0.0
+            if beside:  # at the left, and the text beside it
+                top = imgui.get_cursor_pos()
+                imgui.begin_group()
+                fact_picture(fact.picture, em_size(FACT_PICTURE_EM))
+                imgui.end_group()
+                picture_bottom = imgui.get_item_rect_max().y
+                imgui.set_cursor_pos(top)
+                imgui.indent(shift)
+            imgui.push_font(bold, base)
+            imgui.text_wrapped(fact.title)
+            imgui.pop_font()
+            rich_md.render(fact.text)
+            imgui.push_font(None, base * 0.85)
+            imgui.text_disabled("Sources:" if len(fact.sources) > 1 else "Source:")
+            for source in fact.sources:
+                source_link(source.label, source.url)
+            imgui.pop_font()
+            if fact.view is not None and imgui.button(f"Go there##{fact.id}"):
+                state.facts_open = False
+                go_to_view(*fact.view)
+            if beside:
+                imgui.unindent(shift)
+                below_picture = picture_bottom - imgui.get_cursor_screen_pos().y
+                if below_picture > 0:
+                    imgui.dummy((0, below_picture))
+            imgui.end_child()
+            imgui.dummy((0, em_size(0.2)))
+    imgui.end_child()
+    imgui.end_child()
+
+
+def picker_known() -> bool:
+    """Whether the hint for the tour picker was shown, or the visitor opened the picker: on this machine (a file
+    beside the app's settings), or in this browser (its local storage)"""
+    try:
+        return hello_imgui.load_lasting_pref(PICKER_HINT_PREF) == "1"
+    except Exception:  # noqa: BLE001  # no settings to read (an app with no ini): the hint shows
+        return False
+
+
+def remember_picker_known() -> None:
+    try:
+        hello_imgui.save_lasting_pref(PICKER_HINT_PREF, "1")
+    except Exception:  # noqa: BLE001  # nowhere to keep it: the hint may show again at the next visit
+        pass
+
+
+def picker_hint(narrow: bool) -> None:
+    """At the end of the first tour: "Pick another tour here", in a bubble that points at the tour picker (under the
+    chip on a phone, above the bar's picker on a desktop). Until a tap, or PICKER_HINT_SECONDS."""
+    state = STATE
+    assert state is not None
+    if state.picker_hint_at is None:
+        return
+    shown_for = imgui.get_time() - state.picker_hint_at
+    if shown_for > PICKER_HINT_SECONDS or (shown_for > 0.2 and imgui.is_mouse_clicked(0)):
+        state.picker_hint_at = None
+        return
+    hello_imgui.set_item_is_live()  # it goes away by itself
+    alpha = min(shown_for / 0.3, 1.0, (PICKER_HINT_SECONDS - shown_for) / 0.3)  # fades in and out
+    text, pad, tip = "Pick another tour here", em_size(0.6), em_size(0.5)
+    size = imgui.calc_text_size(text) + imgui.ImVec2(2 * pad, 2 * pad)
+    low, high = state.picker_rect
+    viewport = imgui.get_main_viewport()
+    x = min(max((low.x + high.x - size.x) / 2, viewport.pos.x + em_size(MARGIN_EM)),
+            viewport.pos.x + viewport.size.x - em_size(MARGIN_EM) - size.x)
+    tip_x = (low.x + high.x) / 2
+    y = high.y + tip if narrow else low.y - tip - size.y  # under the chip, or above the bar
+    draw_list = imgui.get_foreground_draw_list()
+    fill, ink = imgui.get_color_u32(imgui.ImVec4(ACCENT.x, ACCENT.y, ACCENT.z, alpha)), \
+        imgui.IM_COL32(255, 255, 255, int(255 * alpha))
+    draw_list.add_rect_filled((x, y), (x + size.x, y + size.y), fill, em_size(0.4))
+    if narrow:  # the tip points up at the chip
+        draw_list.add_triangle_filled((tip_x, y - tip), (tip_x - tip, y), (tip_x + tip, y), fill)
+    else:  # down at the bar's picker
+        draw_list.add_triangle_filled((tip_x - tip, y + size.y), (tip_x + tip, y + size.y), (tip_x, y + size.y + tip),
+                                      fill)
+    draw_list.add_text((x + pad, y + pad), ink, text)
+
+
 def gui() -> None:
     global STATE
     if STATE is None:
@@ -2278,6 +2496,9 @@ def gui() -> None:
     state = STATE
     available = imgui.get_content_region_avail()
     spacing = imgui.get_style().item_spacing.x
+    if state.facts_open:
+        facts_page()
+        return
     if state.notes_open and available.x < em_size(NARROW_EM):  # a phone: the explanations take the whole window
         imgui.begin_child("##explanations", available)
         explanations()
@@ -2321,6 +2542,7 @@ def gui() -> None:
             draw_list.add_text((top_left.x + 2 * margin, y + margin), imgui.IM_COL32(255, 255, 255, 255), part)
             y += size
         imgui.pop_font()
+    picker_hint(narrow)
     if state.other is not None and len(state.shrinks) > 1:
         split_pickers(top_left, w, top + margin, right - (0 if narrow else em_size(GAUGE_EM)) - margin, narrow)
 
