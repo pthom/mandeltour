@@ -1,0 +1,112 @@
+# The wheels, one per platform, each with the C++ kernels compiled for it (hatch_build.py). Started by hand.
+# With "publish", they go to PyPI once the `pypi` environment's reviewer approves (trusted publishing: no token).
+name: Wheels
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to PyPI (after the pypi environment's approval)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    name: Wheel ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos_arm64, os: macos-latest }  # Apple Silicon; the kernel still targets macOS 14 (hatch_build.py)
+          - { name: windows_x64, os: windows-latest, msvc_arch: x64 }
+          - { name: windows_arm64, os: windows-11-arm, msvc_arch: arm64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1.13.0
+        if: matrix.msvc_arch
+        with:
+          arch: ${{ matrix.msvc_arch }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv build --wheel
+      - name: Check the kernel
+        shell: bash
+        run: uv run --no-project --python 3.13 --with "$(ls dist/*.whl)" python tests/check_kernel.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist/*.whl
+
+  wheels_linux:
+    name: Wheel linux_${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    container: quay.io/pypa/manylinux_2_28_${{ matrix.arch }}  # its glibc and libstdc++: the wheel's tag is true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-latest }
+          - { arch: aarch64, os: ubuntu-24.04-arm }
+    env:
+      MANDELTOUR_PLATFORM_TAG: manylinux_2_28_${{ matrix.arch }}
+      PYTHON: /opt/python/cp313-cp313/bin/python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: $PYTHON -m pip install build && $PYTHON -m build --wheel
+      - run: auditwheel show dist/*.whl
+      - name: Check the kernel
+        run: $PYTHON -m pip install --no-deps dist/*.whl numpy && $PYTHON tests/check_kernel.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist-linux_${{ matrix.arch }}
+          path: dist/*.whl
+
+  # The whole app, under a virtual display, against a fake PyPI: with the oldest imgui-bundle the package accepts,
+  # and with the newest on PyPI. The tour is written against the bundle's main branch: this catches what is newer.
+  app_test:
+    name: App test, imgui-bundle ${{ matrix.imgui_bundle }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        imgui_bundle: ["==1.93.101", ">=1.93.101"]  # the floor of pyproject.toml's dependency, and the newest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: sudo apt-get update && sudo apt-get install -y xvfb libgl1 libegl1 libgl1-mesa-dri
+      - run: uv build --wheel
+      - name: The app plays the tour
+        run: >
+          xvfb-run -a -s "-screen 0 1920x1080x24"
+          uv run --no-project --python 3.13 --with "$(ls dist/*.whl)" --with "imgui-bundle${{ matrix.imgui_bundle }}"
+          python tests/run_tour.py
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv build --sdist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist-sdist
+          path: dist/*.tar.gz
+
+  publish:
+    if: inputs.publish
+    needs: [wheels, wheels_linux, app_test, sdist]
+    runs-on: ubuntu-latest
+    # The `pypi` environment is the repository's: its required reviewer holds the release until they approve
+    environment: pypi
+    permissions:
+      id-token: write  # trusted publishing
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
