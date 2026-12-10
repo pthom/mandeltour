@@ -18,7 +18,7 @@ Without uv: `pip install mandeltour`, then `mandeltour`.
 
 ## In a browser
 
-The same program runs in a browser, on [Pyodide](https://pyodide.org): [the tour on its own page](https://imgui-bundle.pages.dev/mandeltour/). There, the GPU draws the tour at 60 frames per second. On the desktop, the CPU draws it, with C++ on all the cores.
+The same program runs in a browser, on [Pyodide](https://pyodide.org): [the tour on its own page](https://imgui-bundle.pages.dev/mandeltour/).
 
 ## Hack it
 
@@ -34,8 +34,10 @@ The code, in `src/mandeltour/tour/`:
 
 - `mandelbrot_engines.py`: the tour: its interface, the tours and their texts, the four strategies, and their explanations.
 - `mandel_kernels.cpp`: the C++ loops, plain and with perturbation (the deep zoom).
+- `mandel_shader.py`: the GPU's shader, which draws the tour.
+- `mandel_opengl.py`: runs the shader with OpenGL.
 
-The browser's own files are there too: `mandel_webgl.py` (the tour on the GPU, with WebGL), `mandel_web_workers.py` and `mandel_workers.js` (all the cores, as Web Workers).
+The browser's own files are there too: `mandel_webgl.py` (the shader with WebGL), `mandel_web_workers.py` and `mandel_workers.js` (all the cores, as Web Workers).
 
 `src/mandeltour/app.py` only runs the tour.
 

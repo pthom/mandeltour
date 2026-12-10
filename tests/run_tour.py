@@ -1,5 +1,5 @@
 """Runs mandeltour: plays the tour, opens the explanations and the advanced panel, then quits. Checks that the
-tour drew with the wheel's kernels, and keeps my places in the user's settings folder.
+tour drew on the GPU, loaded the wheel's kernels, and keeps my places in the user's settings folder.
 
     uv run --python 3.13 --with dist/mandeltour-<version>-<tag>.whl python tests/run_tour.py
 
@@ -42,6 +42,7 @@ class Test:
     started_at = 0.0
     panels_shown = 0
     frames = 0
+    gpu_frames = 0  # the frames whose picture the GPU drew
     outcome: dict[str, Any] = {}
 
 
@@ -54,11 +55,12 @@ def gui() -> None:
     elapsed = now - Test.started_at
     state = tour.STATE
     assert state is not None  # created by the tour's first frame
+    Test.gpu_frames += state.on_gpu
     if Test.panels_shown < len(PANELS) and elapsed > PLAY_SECONDS + Test.panels_shown:
         PANELS[Test.panels_shown](state)
         Test.panels_shown += 1
     elif elapsed > PLAY_SECONDS + len(PANELS) + 1:
-        Test.outcome = {"frames": Test.frames, "engine": state.engine.name, "views_reached": state.stop,
+        Test.outcome = {"frames": Test.frames, "gpu_frames": Test.gpu_frames, "engine": state.engine.name, "views_reached": state.stop,
                         "kernels": getattr(tour.KERNELS, "_name", None), "my_places": str(tour.MY_PLACES_FILE),
                         "newer_version": app.NewerVersion.text}
         hello_imgui.get_runner_params().app_shall_exit = True
@@ -74,6 +76,7 @@ settings = Path(hello_imgui.ini_folder_location(hello_imgui.IniFolderType.app_us
 (settings / app.INI_FILENAME).unlink(missing_ok=True)
 print(json.dumps(Test.outcome, indent=1))
 ok = ("mandel_kernels_prebuilt" in str(Test.outcome.get("kernels"))  # the wheel's kernels: nothing compiled
+      and Test.outcome.get("gpu_frames", 0) > 0  # PyOpenGL and the shader work
       and (Test.outcome.get("views_reached") or 0) >= 1  # the tour played past its first view
       and Test.outcome.get("my_places", "").startswith(str(settings))
       and "9.9.9" in Test.outcome.get("newer_version", ""))
