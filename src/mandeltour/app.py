@@ -18,6 +18,7 @@ MY_PLACES_FILENAME = "mandeltour_my_places.json"  # the places the user adds, in
 sys.path.insert(0, str(TOUR))  # the tour imports its modules by their names: mandel_webgl...
 import mandelbrot_engines as tour  # noqa: E402
 from imgui_bundle import ImVec2, hello_imgui, imgui, immapp  # noqa: E402
+from mandeltour.fit_window import fit_window  # noqa: E402
 
 
 class NewerVersion:
@@ -59,6 +60,7 @@ def newer_version_note() -> None:
 
 
 def gui() -> None:
+    fit_window()  # a window bigger than the screen opens maximized
     if NewerVersion.download is None and not NewerVersion.text:
         NewerVersion.download = immapp.start_download(PYPI_URL)
     tour.gui()
@@ -109,6 +111,8 @@ def main() -> None:
         params.callbacks.post_init = set_macos_dock_icon
     params.app_window_params.window_title = "A guided tour of the Mandelbrot set"
     params.app_window_params.window_geometry.size = (1500, 900)
+    params.app_window_params.window_geometry.position_mode = hello_imgui.WindowPositionMode.monitor_center
+    params.app_window_params.restore_previous_geometry = True  # the last size and place, in the ini
     params.ini_folder_type = hello_imgui.IniFolderType.app_user_config_folder  # never where the command was typed
     params.ini_filename = INI_FILENAME
     immapp.run(params, immapp.AddOnsParams(with_markdown=True, with_latex=True))
