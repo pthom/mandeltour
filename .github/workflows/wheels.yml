@@ -1,8 +1,12 @@
-# The wheels, one per platform, each with the C++ kernels compiled for it (hatch_build.py). Started by hand.
-# With "publish", they go to PyPI once the `pypi` environment's reviewer approves (trusted publishing: no token).
+# The wheels, one per platform, each with the C++ kernels compiled for it (hatch_build.py), and the app's test.
+# On a push to main and on a pull request: built and tested only. Started by hand with "publish": they go to PyPI once
+# the `pypi` environment's reviewer approves (trusted publishing: no token).
 name: Wheels
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
     inputs:
       publish:
@@ -96,7 +100,7 @@ jobs:
           path: dist/*.tar.gz
 
   publish:
-    if: inputs.publish
+    if: github.event_name == 'workflow_dispatch' && inputs.publish  # never from a push or a pull request
     needs: [wheels, wheels_linux, app_test, sdist]
     runs-on: ubuntu-latest
     # The `pypi` environment is the repository's: its required reviewer holds the release until they approve
