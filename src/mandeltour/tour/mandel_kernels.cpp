@@ -1,11 +1,11 @@
-// The hot loops of mandelbrot_engines.py: plain C++, no library, no Dear ImGui. Python calls them through ctypes.
+// The hot loops of mandeltour.py: plain C++, no library, no Dear ImGui. Python calls them through ctypes.
 // Each function fills the rows [row0, row1) of two images of w x h pixels:
 //   count[i]: the number of iterations before |z| > 16 (max_iter when the point never escapes)
 //   size2[i]: |z|^2 at that step (Python uses it to smooth the colors)
 // Python calls them from several threads, one band of rows each.
 // For the browser, this file is compiled to mandel_kernels.wasm and mandel_kernels_standalone.wasm (commit them):
 // `just playground_mandelbrot_wasm`.
-// The ::code and ::endcode lines name the regions that the page shows beside each engine.
+// The ::code and ::endcode lines name the regions that the page shows beside each strategy.
 
 // A Windows DLL exports only the functions marked so: without it, ctypes finds none
 #ifdef _WIN32

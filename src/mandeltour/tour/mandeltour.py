@@ -33,8 +33,7 @@ r"""::md Manual
 * **Play** shows the tour's views in turn, from the whole set. A tap on the picture pauses it.
 * **Previous** and **next**, or the **arrow keys**: the views one by one. The line above them has a tick per view:
   a tap goes there.
-* The **place's name** (at the top left on a phone) is a menu: the tours, the places, my places, and "Paste a
-  location".
+* The **place's name** (at the top left on a phone) is a menu: the tours, the places, and my places.
 * **?**: how to move around, in short.
 
 **Advanced** (the gear)
@@ -42,8 +41,16 @@ r"""::md Manual
 * **Split**: a second strategy draws the right part of the picture. Drag the divider; each side has its own menu at
   its top.
 * **The settings**: the iterations, and the colors.
-* **Add to my places**: this view, in a file beside the demo. **Copy its location**: this view as a line of text,
-  that "Paste a location" travels to.
+* **Save this place**: this view, with a name and a note. Your places are in the places menu, under "My places".
+* **Build a tour…**: a tour, view after view, each with a title and what to see there. A tap on a step goes there,
+  and the next view is added after it. The pen edits a step, the bin removes it. Your tours are in the places
+  menu, under "My tours". "Edit an existing tour" makes a tour of the page one of yours. Your places and tours are saved
+  beside the demo on the desktop, and in the browser on the web.
+* **Share this view**: a link to this view (on a phone, the share sheet; with a mouse, a copy). In a browser, the
+  page's address is that link too, once the view rests.
+* At the foot of **Build a tour…**, and at the end of any tour: **Share this tour**, a link that plays it, which its
+  visitor can save to their tours; and for your own tours, **Propose this tour…**, a prefilled issue on GitHub that
+  asks for it to join the page's tours, with your name as its author.
 
 **The strategies**
 * Every strategy gets the same time for a picture: 0.3 s, and much less while the view moves.
@@ -79,16 +86,18 @@ r"""::md Controls
 """
 
 # ruff: noqa: E402  # the story comes first
+import base64
 import ctypes
 import json
 import math
 import os
-import re
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import webbrowser
+import zlib
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from decimal import Decimal, getcontext
@@ -101,14 +110,14 @@ from imgui_bundle import (em_size, hello_imgui, icons_fontawesome_6, imgui, imgu
 from mandel_facts import FACTS, GROUPS, PICTURES
 
 START_TRIP = "The Sun King"  # the tour that plays when the page opens ("": none)
-THREADS = os.cpu_count() or 4  # the bands of rows computed at once by the C++ engines (in a browser: one)
-MOVING_BUDGET = 0.04  # seconds for a picture while the view moves. An engine that cannot afford all the pixels
+THREADS = os.cpu_count() or 4  # the bands of rows computed at once by the C++ strategies (in a browser: one)
+MOVING_BUDGET = 0.04  # seconds for a picture while the view moves. A strategy that cannot afford all the pixels
 STILL_BUDGET = 0.3  # in its budget computes one out of 4, 16 or 64. This one: once the view stopped
-BAND_ROWS = 4  # the C++ engines compute the picture in bands of this many rows
-USE_WEB_WORKERS = True  # in a browser, "All the pixels" of the C++ engines on all the cores
+BAND_ROWS = 4  # the C++ strategies compute the picture in bands of this many rows
+USE_WEB_WORKERS = True  # in a browser, "All the pixels" of the C++ strategies on all the cores
 USE_GPU = True  # the GPU draws the picture at each frame: WebGL in a browser, OpenGL on the desktop (see below)
 GPU_PLAIN_PIXEL = 1e-7  # the GPU's plain loop for pixels larger than this (float32's limit), perturbation below
-GPU_DEEPEST_PIXEL = 1e-36  # and the CPU engines below this (float32's smallest numbers, about 1e-38)
+GPU_DEEPEST_PIXEL = 1e-36  # and the CPU strategies below this (float32's smallest numbers, about 1e-38)
 GPU_PROBE = 48  # the width of the GPU's small picture of counts, read back: where the palette starts
 GPU_MOVING_SCALE = 2  # while the view moves, the GPU computes one pixel out of this many, in each direction
 WORKERS_EFFICIENCY = 0.67  # n Web Workers compute about 0.67 n times as fast as the page's thread (measured)
@@ -121,14 +130,14 @@ IN_BROWSER = sys.platform == "emscripten"
 HERE = Path(__file__).parent
 
 Counts = tuple[np.ndarray, np.ndarray]  # for each pixel: its number of steps, and |z|^2 at the last one
-# An engine computes step by step. At each step it gives: how far it is (0 to 1), its arrays so far, and which rows
+# A strategy computes step by step. At each step it gives: how far it is (0 to 1), its arrays so far, and which rows
 # of them are ready. So a long picture can be computed a little at each frame: the page stays alive, and fills in.
 Step = tuple[float, Counts, np.ndarray]
 Steps = Iterator[Step]
 
 
 def whole(steps: Steps) -> Counts:
-    """Runs an engine to its end, at once"""
+    """Runs a strategy to its end, at once"""
     *_, (_fraction, counts, _ready) = steps
     return counts
 
@@ -177,7 +186,7 @@ class View:
 
 
 # ======================================================================================================================
-#                                           The four engines
+#                                           The four strategies
 # ======================================================================================================================
 
 r"""::md Python
@@ -186,7 +195,7 @@ The definition, as two loops. It is the slowest by far: in the time given to a p
 one pixel out of 16 or 64.
 ::code
 """
-def python_engine(view: View) -> Steps:
+def python_strategy(view: View) -> Steps:
     x0, y0 = view.corner()
     count, size2 = np.zeros((view.h, view.w), np.int32), np.zeros((view.h, view.w), np.float32)
     ready = np.zeros(view.h, bool)
@@ -209,7 +218,7 @@ All the pixels advance together, one step per line of Python. The pixels that es
 Its progress is the iterations done: while it computes, the black recedes.
 ::code
 """
-def numpy_engine(view: View) -> Steps:
+def numpy_strategy(view: View) -> Steps:
     x0, y0 = view.corner()
     c = ((x0 + np.arange(view.w) * view.pixel)[None, :] + 1j * (y0 - np.arange(view.h) * view.pixel)[:, None]).ravel()
     z = np.zeros_like(c)
@@ -241,7 +250,7 @@ It is fast, but a `double` holds 16 digits. Below a pixel size of about 1e-13, p
 1e-16, neighbours get the same $c$ and the picture turns into blocks.
 ::code
 """
-def cpp_engine(view: View) -> Steps:
+def cpp_strategy(view: View) -> Steps:
     x0, y0 = view.corner()
     return run_in_bands(view, "mandel_double", [x0, y0, view.pixel])
 # ::endcode
@@ -279,7 +288,7 @@ def reference_orbit(view: View) -> np.ndarray:
     return np.array(orbit)
 
 
-def perturbation_engine(view: View) -> Steps:
+def perturbation_strategy(view: View) -> Steps:
     ref = reference_orbit(view)
     dx0, dy0 = -view.w / 2 * view.pixel, view.h / 2 * view.pixel  # the top left pixel, from the center
     return run_in_bands(view, "mandel_perturbation", [ref, len(ref), dx0, dy0, view.pixel])
@@ -403,21 +412,21 @@ def run_in_bands(view: View, kernel: str, args: list[Any]) -> Steps:
 
 
 @dataclass
-class Engine:
+class Strategy:
     """A strategy on the CPU"""
     name: str
     short: str  # its name where the room is short: a half of the split view on a phone
     exact_to: str  # the zoom where it stops being exact, in its menu
     section: str  # its ::md section in this file
     compute: Callable[[View], Steps]
-    cpp_region: str = ""  # its function in mandel_kernels.cpp (empty: an engine in Python only)
+    cpp_region: str = ""  # its function in mandel_kernels.cpp (empty: a strategy in Python only)
 
 
-ENGINES = [
-    Engine("Python", "Python", "10^12", "Python", python_engine),
-    Engine("NumPy", "NumPy", "10^12", "numpy", numpy_engine),
-    Engine("C++", "C++", "10^12", "Cpp", cpp_engine, cpp_region="Double"),
-    Engine("C++ with perturbation", "Perturbation", "10^300", "Perturbation", perturbation_engine,
+STRATEGIES = [
+    Strategy("Python", "Python", "10^12", "Python", python_strategy),
+    Strategy("NumPy", "NumPy", "10^12", "numpy", numpy_strategy),
+    Strategy("C++", "C++", "10^12", "Cpp", cpp_strategy, cpp_region="Double"),
+    Strategy("C++ with perturbation", "Perturbation", "10^300", "Perturbation", perturbation_strategy,
            cpp_region="Perturbation"),
 ]
 
@@ -464,137 +473,88 @@ BUILT_IN_PLACES = [
 ]
 
 
-# Trips by Pascal Thomet, made with the card's bookmark button: views in the format of my_places.json
-BUILT_IN_VIEWS: list[dict[str, Any]] = [
-    {"name": "The Fibonacci bulbs", "width": 0.6, "iterations": 500, "re": "-0.30", "im": "0.60",
-     "short": "The Fibonacci bulbs",
-     "sentence": "The bulb with 3 spokes has period 3. Between two bulbs sits a bulb whose period is their sum: 2, 3, "
-                 "5, 8, 13..."},
-    {"name": "The Fibonacci bulbs", "width": 0.4, "iterations": 500, "re": "-0.11", "im": "0.80",
-     "short": "The 1/3 bulb", "sentence": "The 1/3 bulb, and its antenna with 3 spokes."},
-    {"name": "Needle Deep Dive", "width": 3.4, "iterations": 300,
-     "re": "-0.60000000",
-     "im": "0.00000000",
-     "short": "The whole",
-     "sentence": "This tour starts from the whole set, then zooms on the left end of the needle."},
-    {"name": "Needle Deep Dive", "width": 9.371630623154783e-09, "iterations": 300,
-     "re": "-1.9999858810619333",
-     "im": "-0.0000000001894534",
-     "short": "A mini Mandelbrot",
-     "sentence": "A mini Mandelbrot appears on the far left edge of the needle."},
-    {"name": "Needle Deep Dive", "width": 2.6032307286541063e-10, "iterations": 300,
-     "re": "-1.99998588119244568",
-     "im": "-0.00000000000122789",
-     "short": "An amoeba around the mini Mandelbrot",
-     "sentence": "When zooming, the mini Mandelbrot morphs into an amoeba."},
-    {"name": "Needle Deep Dive", "width": 1.8776137166035917e-17, "iterations": 2277,
-     "re": "-1.999985881240652195615686",
-     "im": "0.000000000000432227361740",
-     "short": "Neurons and dendrites",
-     "sentence": "When we keep zooming, neuron-like structures appear."},
-    {"name": "Needle Deep Dive", "width": 3.1293561943393195e-18, "iterations": 2277,
-     "re": "-1.9999858812406521929502505",
-     "im": "0.0000000000004322277392028",
-     "short": "The amoeba spikes",
-     "sentence": "Lifelike spikes around what looks like the tail of an amoeba."},
-    {"name": "Needle Deep Dive", "width": 8.042892975399273e-31, "iterations": 5122,
-     "re": "-1.99998588124065219219346279015941288390",
-     "im": "0.00000000000043222799302968800564580248",
-     "short": "The burning eye",
-     "sentence": "At 4x10^30 zoom, an eye appears."},
-    {"name": "Needle Deep Dive", "width": 2.2341369376109095e-32, "iterations": 7683,
-     "re": "-1.999985881240652192193462790159410354691",
-     "im": "0.000000000000432227993029688005649686627",
-     "short": "The pupil: a mini Mandelbrot",
-     "sentence": "Inside the pupil, the set again: the tour could start over from here."},
-    {"name": "The Sun King", "width": 5.12860613056932e-07, "iterations": 2000,
-     "re": "-0.74522928058969",
-     "im": "0.11270944083319",
-     "short": "The chameleon parade",
-     "sentence": "Chameleons appear, their tails curled into spirals."},
-    {"name": "The Sun King", "width": 1.4246128140470333e-08, "iterations": 2000,
-     "re": "-0.745229291360684",
-     "im": "0.112709494227371",
-     "short": "The chameleon's tapestry",
-     "sentence": "Fireworks in a chameleon's eye, woven like an ancient tapestry."},
-    {"name": "The Sun King", "width": 3.053439673454718e-13, "iterations": 4500,
-     "re": "-0.74522929143709509328",
-     "im": "0.11270949473803368298",
-     "short": "The golden wave",
-     "sentence": "A breaking wave, like Hokusai's Great Wave. It is a spiral again, like the one we started from."},
-    {"name": "The Sun King", "width": 2.2724238658972766e-19, "iterations": 6750,
-     "re": "-0.74522929143718330264307401",
-     "im": "0.11270949473799756675244593",
-     "short": "The cosmic waltz",
-     "sentence": "Two galaxies appear, dancing, with bright cores and interwoven spiral arms."},
-    {"name": "The Sun King", "width": 1.9079184336612477e-24, "iterations": 10125,
-     "re": "-0.7452292914371833026479430043569",
-     "im": "0.1127094947379975667489267029874",
-     "short": "The fabric of galaxies",
-     "sentence": "A whole galaxy cluster: four large glowing cores around smaller ones, and a delicate double "
-                 "spiral at the center. Their number doubles as we go."},
-    {"name": "The Sun King", "width": 4.52247340694124e-27, "iterations": 15187,
-     "re": "-0.7452292914371833026479430023859939",
-     "im": "0.1127094947379975667489267183438913",
-     "short": "At the heart of the galaxies",
-     "sentence": "A labyrinth of eight galaxies, hiding a miniature Mandelbrot at its heart."},
-    {"name": "The Sun King", "width": 1.2562426130392333e-28, "iterations": 15187,
-     "re": "-0.74522929143718330264794300241443713",
-     "im": "0.11270949473799756674892671834947836",
-     "short": "The king and his court",
-     "sentence": "A mini Mandelbrot crowned with golden rays, surrounded by its court of galaxies."},
-    {"name": "Elephant valley", "width": 0.0007502998990046598, "iterations": 2000,
-     "re": "0.27493485230",
-     "im": "0.00619910634",
-     "short": "Playful elephants",
-     "sentence": "Elephants walk in a line along the right side of the set, trunks curled up."},
-    {"name": "Elephant valley", "width": 8.651031794249195e-07, "iterations": 2000,
-     "re": "0.27490961665873",
-     "im": "0.00627086059034",
-     "short": "A vulture",
-     "sentence": "A vulture's head, facing right: a spiral for its eye, a hooked beak below it, and a long bare neck."},
-    {"name": "Elephant valley", "width": 1.5510735245575236e-11, "iterations": 2000,
-     "re": "0.274909745695731252",
-     "im": "0.006270935898013176",
-     "short": "A queue of blue goats",
-     "sentence": "Blue goats wait in a long queue that winds into the center of a spiral."},
-    {"name": "Elephant valley", "width": 1.5391152149831903e-18, "iterations": 2000,
-     "re": "0.2749097456961807107890920",
-     "im": "0.0062709358989466025573247",
-     "short": "The eternal staircase",
-     "sentence": "A spiral staircase seen from above: its steps wind down forever."},
-    {"name": "Elephant valley", "width": 1.979314857118276e-22, "iterations": 2000,
-     "re": "0.27490974569618071077444993133",
-     "im": "0.00627093589894660255562656416",
-     "short": "The elephants again",
-     "sentence": "The elephants come back, 10^18 times smaller, and a goat has joined them."},
-]
+# The tours made with "Build a tour" (by Pascal Thomet): views in the format of my_places.json. promote_places.py
+# moves a tour of my places into this file.
+TOURS_FILE = HERE / "tours.json"
+BUILT_IN_VIEWS: list[dict[str, Any]] = json.loads(TOURS_FILE.read_text(encoding="utf-8"))
 
-# My places: the views added with the card's bookmark button, kept in a file beside this one (git ignores it)
+# My places: the views of my tours ("Build a tour") and my places ("Save this place"). On the desktop, in a file
+# beside this one (git ignores it); in a browser, in its local storage (a lasting pref of hello_imgui), since the
+# page's files are lost at a reload.
 MY_PLACES_FILE = HERE / "my_places.json"
-MY_VIEWS: list[dict[str, Any]] = []  # the file's content: a name, a point, a width, iterations, two texts
+MY_PLACES_PREF = "my_places"
+MY_VIEWS: list[dict[str, Any]] = []  # a name, a point, a width, iterations, two texts, for each view, in its order
+PLACE_KIND = "place"  # a view's "kind" when saved with "Save this place": one view, not a step of a tour
 Zoom = tuple[float, int, str, str, tuple[str, str]]  # a width, iterations, a short name, what to see, its point
 PLACES: list[tuple[str, tuple[str, str], list[Zoom]]] = []  # the built-in places and mine, see load_places()
+NEXT_TOURS: dict[tuple[str, float], str] = {}  # a view (its tour, its width) that offers a next tour: its "next"
+SHARED_VIEWS: list[dict[str, Any]] = []  # a tour opened from a link ("Share this tour"), not saved: its views
+TOUR_AUTHORS: dict[str, str] = {}  # a tour's author, by the tour's name ("author" in its views)
+
+
+def read_my_views() -> list[dict[str, Any]]:
+    """My places, as saved by save_my_views()"""
+    try:
+        if IN_BROWSER:  # the lasting prefs exist once the app runs: load_places() runs again at the first frame
+            text = hello_imgui.load_lasting_pref(MY_PLACES_PREF) if imgui.get_current_context() else ""
+        else:
+            text = MY_PLACES_FILE.read_text(encoding="utf-8") if MY_PLACES_FILE.exists() else ""
+        return json.loads(text) if text else []
+    except Exception:  # noqa: BLE001  # nothing readable: no places of mine
+        return []
+
+
+def save_my_views(views: list[dict[str, Any]]) -> None:
+    text = json.dumps(views, indent=1, ensure_ascii=False) + "\n"
+    if IN_BROWSER:
+        hello_imgui.save_lasting_pref(MY_PLACES_PREF, text)
+    else:
+        MY_PLACES_FILE.write_text(text, encoding="utf-8")
+
+
+def my_places_where() -> str:
+    """Where my places are kept, for the card"""
+    return "Saved in this browser" if IN_BROWSER else f"Saved in {MY_PLACES_FILE}"
+
+
+def is_my_place(view: dict[str, Any]) -> bool:
+    return view.get("kind") == PLACE_KIND
 
 
 def load_places() -> None:
     """Fills PLACES: the built-in places, the built-in views, then mine. A view named as a place is one more zoom
-    of that place (with its own point); another name is a new place."""
+    of that place (with its own point); another name is a new place. A tour of mine replaces the built-in tour of
+    its name ("Edit an existing tour" copies it), and keeps the order of its steps."""
     whole_center = (WHOLE_SET[0], WHOLE_SET[1])
+    MY_VIEWS[:] = read_my_views()
+    mine = {view["name"] for view in MY_VIEWS} - {BUILT_IN_PLACES[0][0]}
     places = {name: (point, [(*zoom, whole_center if zoom[0] >= WHOLE_SET[2] else point) for zoom in zooms])
-              for name, point, zooms in BUILT_IN_PLACES}
-    MY_VIEWS[:] = json.loads(MY_PLACES_FILE.read_text()) if MY_PLACES_FILE.exists() else []
-    for view in (*BUILT_IN_VIEWS, *MY_VIEWS):
+              for name, point, zooms in BUILT_IN_PLACES if name not in mine}
+    for view in BUILT_IN_VIEWS:
+        if view["name"] in mine:
+            continue
+        point = (view["re"], view["im"])
+        zooms = places.setdefault(view["name"], (point, []))[1]
+        # A promoted edit of a tour replaces the zoom of this file it was copied from
+        zooms[:] = [zoom for zoom in zooms if (zoom[0], zoom[4]) != (view["width"], point)]
+        zooms.append((view["width"], view["iterations"], view["short"], view["sentence"], point))
+        zooms.sort(key=lambda zoom: -zoom[0])  # the widest view first
+    for view in (*MY_VIEWS, *SHARED_VIEWS):
         point = (view["re"], view["im"])
         zooms = places.setdefault(view["name"], (point, []))[1]
         zooms.append((view["width"], view["iterations"], view["short"], view["sentence"], point))
-        zooms.sort(key=lambda zoom: -zoom[0])  # the widest view first
     whole: Zoom = (WHOLE_SET[2], 300, "The whole set", "The tour starts here: press Play, or step with the arrow keys.",
                    (WHOLE_SET[0], WHOLE_SET[1]))
     for _point, zooms in places.values():  # a trip (several views) starts at the whole set
         if len(zooms) > 1 and zooms[0][0] < WHOLE_SET[2] / 2:
             zooms.insert(0, whole)
     PLACES[:] = [(name, point, zooms) for name, (point, zooms) in places.items()]
+    NEXT_TOURS.clear()
+    NEXT_TOURS.update({(view["name"], view["width"]): view["next"] for view in (*BUILT_IN_VIEWS, *MY_VIEWS)
+                       if "next" in view})
+    TOUR_AUTHORS.clear()
+    TOUR_AUTHORS.update({view["name"]: view["author"] for view in (*BUILT_IN_VIEWS, *MY_VIEWS, *SHARED_VIEWS)
+                         if view.get("author")})
 
 
 load_places()
@@ -607,6 +567,176 @@ if IN_BROWSER:
     import js  # type: ignore
     GPU_DEBUG = "gpu_debug=1" in str(js.location.search)
 DEBUG_LINES: list[str] = []  # the last lines, shown over the picture
+
+# A view as a link: the page's address carries it ("&view=re,im,width,iterations") and follows the view when it
+# rests. On the desktop, "Copy link" links to the tour's own page.
+PAGE_URL = "https://imgui-bundle.pages.dev/mandeltour/"
+VIEW_PARAM = "view"
+MAX_LINK_ITERATIONS = 500000  # a link asks at most for this many iterations (the slider's end)
+COPIED_SECONDS = 3.0  # "Copy link": its outcome shows this long
+# In a browser, "Copy link" opens the share sheet on a touch screen (a phone), else copies the link. The outcome
+# arrives later: the JS sets window.mandelLinkOutcome to "shared", "cancelled", "copied" or "failed".
+SHARE_OR_COPY_JS = """(url, title) => {
+    window.mandelLinkOutcome = "";
+    const done = (outcome) => { window.mandelLinkOutcome = outcome; };
+    const copy = () => navigator.clipboard.writeText(url).then(() => "copied", () => "failed");
+    if (navigator.share && matchMedia("(pointer: coarse)").matches)
+        navigator.share({url: url, title: title}).then(() => done("shared"),
+                                         (e) => e.name === "AbortError" ? done("cancelled") : copy().then(done));
+    else
+        copy().then(done);
+}"""
+
+
+def view_in_address() -> str:
+    """In a browser: the view in the page's address, or "" """
+    return str(js.URLSearchParams.new(js.location.search).get(VIEW_PARAM) or "")
+
+
+def link_to(param: str, value: str, drop: tuple[str, ...] = ()) -> str:
+    """The address of the page with param=value, and without the params of `drop`: in a browser, this very page
+    (its other params kept); on the desktop, the tour's page. The value is put as is: a view's commas stay legible."""
+    if not IN_BROWSER:
+        return f"{PAGE_URL}?{param}={value}" if value else PAGE_URL
+    params = js.URLSearchParams.new(js.location.search)
+    for name in (param, *drop):
+        params.delete(name)
+    others = str(params.toString()).replace("%2C", ",")  # a view's commas, legible
+    new = f"{param}={value}" if value else ""
+    query = "&".join(part for part in (others, new) if part)
+    return f"{js.location.origin}{js.location.pathname}{'?' + query if query else ''}"
+
+
+# A whole tour as a link ("&tour=..."): its name, its author and its views, as JSON, deflated, in base64url. It plays
+# on opening, and "Save to my tours" keeps it. "Propose this tour" opens a prefilled issue in the tour's repository.
+TOUR_PARAM = "tour"
+AUTHOR_PREF = "tour_author"  # a lasting pref: the author's name typed in "Build a tour"
+ISSUE_URL = "https://github.com/pthom/mandeltour/issues/new"
+ISSUE_URL_LIMIT = 8000  # GitHub refuses longer addresses: the issue then gets the tour's link only, not its JSON
+PROPOSAL_DATA_LIMIT = 6000  # a tour's views beyond this, in JSON: to the clipboard rather than in the issue
+PAGE_AUTHOR = "Pascal Thomet"  # the author of the page's tours that name none
+ANONYMOUS = "an anonymous explorer"  # a visitor's tour with no author
+SHARE_GLYPH = icons_fontawesome_6.ICON_FA_ARROW_UP_RIGHT_FROM_SQUARE  # the share family's buttons
+PROPOSE_GLYPH = icons_fontawesome_6.ICON_FA_ENVELOPE
+END_CARD_SECONDS = 4.0  # a tour's last view rested this long: the end card shows
+SAVED_SECONDS = 3.0  # a shared tour saved: "Saved in My tours" shows this long in its banner
+MAX_SHARED_VIEWS = 100
+MAX_SHARED_BYTES = 200_000  # a link's tour, once inflated
+
+
+def tour_as_text(name: str, author: str, views: list[dict[str, Any]]) -> str:
+    """A tour, for a link"""
+    rows = [[view["re"], view["im"], view["width"], view["iterations"], view["short"], view["sentence"]]
+            for view in views]
+    data = json.dumps({"name": name, "author": author, "views": rows}, ensure_ascii=False, separators=(",", ":"))
+    deflate = zlib.compressobj(9, zlib.DEFLATED, -15)  # raw deflate: no header, no checksum
+    packed = deflate.compress(data.encode()) + deflate.flush()
+    return base64.urlsafe_b64encode(packed).rstrip(b"=").decode()
+
+
+def tour_from_text(text: str) -> list[dict[str, Any]]:
+    """A link's tour, as views in the format of my_places.json. Empty: the text is not one."""
+    try:
+        inflate = zlib.decompressobj(-15)
+        data = json.loads(inflate.decompress(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)),
+                                             MAX_SHARED_BYTES))
+        name, author = str(data["name"]).strip(), str(data.get("author", "")).strip()
+        views: list[dict[str, Any]] = [
+            {"name": name, "author": author, "re": str(row[0]), "im": str(row[1]), "width": float(row[2]),
+             "iterations": int(row[3]), "short": str(row[4]), "sentence": str(row[5])}
+            for row in data["views"][:MAX_SHARED_VIEWS]]
+        for view in views:
+            Decimal(view["re"]), Decimal(view["im"])
+            if not 10.0 ** -DEEPEST < view["width"] < 8 or not 1 <= view["iterations"] <= MAX_LINK_ITERATIONS:
+                return []
+        return views if name else []
+    except (ValueError, ArithmeticError, KeyError, TypeError, IndexError, zlib.error):
+        return []
+
+
+def open_shared_tour() -> tuple[str, bool]:
+    """In a browser: the tour of the page's address, if any. Returns its name ("": none), and whether it is new: one
+    of the tours here, unchanged, is that tour; a new one joins the places (not saved), and a name already taken
+    gets " (shared)"."""
+    views = tour_from_text(str(js.URLSearchParams.new(js.location.search).get(TOUR_PARAM) or ""))
+    if not views:
+        return "", False
+    name = str(views[0]["name"])
+    here = next((zooms for title, _point, zooms in PLACES if title == name), None)
+    if here is not None and [(zoom[0], zoom[4]) for zoom in here] == [(v["width"], (v["re"], v["im"])) for v in views]:
+        return name, False
+    if here is not None:
+        name += " (shared)"
+    SHARED_VIEWS[:] = [{**view, "name": name} for view in views]
+    load_places()
+    return name, True
+
+
+def tour_author(name: str) -> str:
+    """Who made a tour: its views' "author"; else a visitor's tour is anonymous, and the page's are Pascal's"""
+    if name in TOUR_AUTHORS:
+        return TOUR_AUTHORS[name]
+    visitors = set(my_tours()) | {view["name"] for view in SHARED_VIEWS}
+    return ANONYMOUS if name in visitors else PAGE_AUTHOR
+
+
+def tour_link(name: str) -> str:
+    """The link that plays a tour (in a browser, on this page; on the desktop, on the tour's page)"""
+    return link_to(TOUR_PARAM, tour_as_text(name, TOUR_AUTHORS.get(name, ""), tour_steps(name)), drop=(VIEW_PARAM,))
+
+
+def family_button(glyph: str, text: str, enabled: bool = True) -> bool:
+    """A button of the share family: its glyph in the accent's light blue, then its text"""
+    style = imgui.get_style()
+    label = f"{glyph}  {text}"
+    imgui.begin_disabled(not enabled)
+    clicked = imgui.button(f"##{text}", imgui.calc_text_size(label) + style.frame_padding * 2)
+    low = imgui.get_item_rect_min() + style.frame_padding
+    alpha = 1.0 if enabled else style.disabled_alpha
+    draw_list = imgui.get_window_draw_list()
+    draw_list.add_text((low.x, low.y + em_size(ICON_NUDGE_EM)),
+                       imgui.get_color_u32(imgui.ImVec4(LIGHT_ACCENT.x, LIGHT_ACCENT.y, LIGHT_ACCENT.z, alpha)), glyph)
+    draw_list.add_text((low.x + imgui.calc_text_size(f"{glyph}  ").x, low.y), imgui.get_color_u32(imgui.Col_.text),
+                       text)
+    imgui.end_disabled()
+    return clicked
+
+
+def share_or_copy(link: str, title: str) -> float:
+    """A link to share: the share sheet on a touch screen, else the clipboard. Returns the time, for link_note()."""
+    if IN_BROWSER:
+        js.Function.new(f"return {SHARE_OR_COPY_JS}")()(link, title)
+    else:
+        imgui.set_clipboard_text(link)
+    return imgui.get_time()
+
+
+def link_note(shared_at: float, copied: str, failed: str) -> None:
+    """Under the button that called share_or_copy(): its outcome, a moment (nothing for the share sheet)"""
+    if imgui.get_time() - shared_at > COPIED_SECONDS:
+        return
+    outcome = str(js.window.mandelLinkOutcome) if IN_BROWSER else "copied"
+    if outcome == "copied":
+        imgui.text_disabled(f"{icons_fontawesome_6.ICON_FA_CHECK}  {copied}")
+    elif outcome == "failed":
+        imgui.text_disabled(failed)
+
+
+def proposal(name: str, author: str, word: str, views: list[dict[str, Any]], link: str) -> tuple[str, str]:
+    """A new issue in the tour's repository, prefilled: the tour's name, its author, the visitor's word, its link, and
+    its views in the format of tours.json. Returns the issue's address, and the views' JSON when it does not fit in
+    the address (it then goes to the clipboard, and the issue asks for it), else "". """
+    title = f"Tour proposal: {name}"
+    views_json = json.dumps([{**{key: value for key, value in view.items() if key != "kind"}, "author": author}
+                             for view in views], indent=1, ensure_ascii=False)
+    head = f"**{name}**, a tour by {author}.\n\n{word.strip() or '(A word about the tour, if you like.)'}\n\n" \
+           f"Play it: {link}\n"
+    data = f"\n<details><summary>Its views, for tours.json</summary>\n\n```json\n{views_json}\n```\n</details>\n"
+    url = f"{ISSUE_URL}?title={urllib.parse.quote(title)}&body={urllib.parse.quote(head + data)}"
+    if len(views_json) <= PROPOSAL_DATA_LIMIT and len(url) <= ISSUE_URL_LIMIT:
+        return url, ""
+    asked = "\nIts views, for tours.json: paste them here (they are in your clipboard).\n"
+    return f"{ISSUE_URL}?title={urllib.parse.quote(title)}&body={urllib.parse.quote(head + asked)}", views_json
 
 
 def debug(line: str) -> None:
@@ -626,7 +756,7 @@ GPU: Any = None  # the shader of the tour: see mandel_shader.py, and make_gpu()
 
 def make_gpu() -> None:
     """The GPU's picture, made at the first frame: on the desktop, the app's OpenGL context exists only once the app
-    runs. Where it fails (no PyOpenGL, a driver older than the shader...), the CPU engines draw."""
+    runs. Where it fails (no PyOpenGL, a driver older than the shader...), the CPU strategies draw."""
     global GPU
     if not USE_GPU:
         return
@@ -638,7 +768,7 @@ def make_gpu() -> None:
             from mandel_opengl import GpuPicture as OpenGlPicture
             GPU = OpenGlPicture()
         debug("load: " + GPU.device_text())
-    except Exception as error:  # noqa: BLE001  # then the CPU engines only
+    except Exception as error:  # noqa: BLE001  # then the CPU strategies only
         print("The GPU is not available:", error)
         debug(f"load: no GPU ({error})")
 
@@ -689,11 +819,11 @@ def colors(counts: Counts, max_iter: int, palette: str, lowest: float | None = N
 # ======================================================================================================================
 @dataclass
 class AllPixels:
-    """All the pixels of one engine's picture, computed a little at each frame: the page stays alive, shows the
+    """All the pixels of one strategy's picture, computed a little at each frame: the page stays alive, shows the
     progress, fills the picture in, and can cancel"""
     side: int  # 0, or 1 for the right side of a split view
     steps: Steps
-    wanted: tuple[Any, ...]  # the view and the engines it was asked for
+    wanted: tuple[Any, ...]  # the view and the strategies it was asked for
     start_time: float
     last: Step | None = None  # its latest step
     fraction: float = 0.0
@@ -705,28 +835,50 @@ Leg = tuple[Decimal, Decimal, float]  # an end of a journey's leg: a center and 
 
 class State:
     def __init__(self) -> None:
-        self.engine = ENGINES[2 if KERNELS else 1]
+        self.strategy = STRATEGIES[2 if KERNELS else 1]
         self.max_iter = 300
         self.image = np.zeros((2, 2, 3), np.uint8)
-        self.counts: list[Any] = []  # the counts behind the image, per engine: a new palette only recolors them
-        self.each_seconds: list[float] = []  # the time of each engine
-        self.sides: list[np.ndarray] = []  # the picture of each engine
+        self.counts: list[Any] = []  # the counts behind the image, per strategy: a new palette only recolors them
+        self.each_seconds: list[float] = []  # the time of each strategy
+        self.sides: list[np.ndarray] = []  # the picture of each strategy
         self.composed: tuple[Any, ...] | None = None  # what the image is made of
-        self.other: Engine | None = None  # the split view: a second engine, on the right of a divider
+        self.other: Strategy | None = None  # the split view: a second strategy, on the right of a divider
         self.split = 0.5  # the place of the divider, 0 to 1
         self.dragging_split = False
         self.palette = next(iter(PALETTES))
         self.painted: tuple[Any, ...] | None = None  # what the image shows: the computation, and its palette
         self.computed: tuple[str, Decimal, Decimal, float, int, int, int] | None = None  # what the image shows
         self.where: tuple[Decimal, Decimal, float, int, int] | None = None  # the view at the last frame
-        self.shrinks: list[int] = []  # what each engine's picture holds: 1 after "All the pixels"
+        self.shrinks: list[int] = []  # what each strategy's picture holds: 1 after "All the pixels"
         self.all_pixels: AllPixels | None = None  # the picture being computed frame after frame, see the button
-        self.lowest: list[float] = []  # the lowest count of each engine's picture: the start of its palette
+        self.lowest: list[float] = []  # the lowest count of each strategy's picture: the start of its palette
         self.cancelled: tuple[Any, int] | None = None  # the picture and the side of the last cancel
         self.gesture_at = -1e9  # the time of the last move of the view by hand
-        self.copied_at, self.paste_failed_at = -1e9, -1e9  # the times of the last copy, and of a paste not understood
-        self.new_view = ["", "", ""]  # the texts typed for a view to add: its place, its short name, a sentence
-        self.costs: dict[str, dict[int, float]] = {}  # for each engine, at this view: the seconds its pictures took,
+        self.copied_at = -1e9  # when "Copy link" was pressed: its outcome shows a moment
+        self.tour_shared_at = -1e9  # when "Share this tour" was pressed
+        self.propose_tour = ""  # the tour that "Propose this tour…" shows in its dialog ("": closed)
+        self.proposal_word = ""  # the dialog's "A word for Pascal"
+        self.end_card_closed: tuple[str, float] | None = None  # the arrival (tour, time) whose end card was closed
+        self.banner_tour = ""  # a tour opened from a link: its banner shows ("": closed)
+        self.shared_saved_at = -1e9  # when "Save to my tours" was pressed: the banner says so a moment
+        self.end_card_size = imgui.ImVec2(em_size(30), em_size(7))  # measured at the last frame
+        self.author = hello_imgui.load_lasting_pref(AUTHOR_PREF)  # the name typed in "Build a tour": A tour by ...
+        self.view_in_address = ""  # in a browser: the view that the page's address holds
+        self.new_view = ["", "", ""]  # "Build a tour"'s fields: the tour, the step's title, what to see there
+        self.tour_card_open = False  # "Build a tour"
+        self.tour_card_folded = False  # on a phone: folded to one line, while the view moves and after an add
+        self.card_tour = ""  # the tour the card showed at the last frame: another one drops the selection
+        self.selected_step: int | None = None  # the step tapped in the card: the next Add goes after it
+        self.edited_step: int | None = None  # the step whose texts are in the card's fields
+        self.removed_step: tuple[list[dict[str, Any]], int, float, str] | None = None  # for Undo: my views before,
+        # the step's number, when it was removed, and its tour
+        self.helps_open: set[str] = set()  # the card's helps opened with their ?
+        self.focus_tour_name = False  # the card just opened on a new tour: its name field takes the keyboard
+        self.place_card_open = False  # "Save this place", above Advanced
+        self.new_place = ["", ""]  # its fields: the name, a note
+        self.place_card_size = imgui.ImVec2(em_size(20), em_size(8))  # measured at the last frame
+        self.place_saved_at = -1e9  # when the last place was saved: "Saved in My places" shows a moment
+        self.costs: dict[str, dict[int, float]] = {}  # for each strategy, at this view: the seconds its pictures took,
         # by their number of pixels. Two sizes tell the fixed part of a picture's time from the part per pixel.
         self.moved_at = 0.0  # when the view last changed
         # A journey to a view: its legs, one after the other, each from a view (re, im, width) to another.
@@ -748,8 +900,8 @@ class State:
         self.bar_height = em_size(5.0)  # the sizes of the panels over the picture, measured at the last frame
         self.chip_height = em_size(2.0)
         self.side_widths = [em_size(10), em_size(10)]
-        self.explained = self.engine  # the engine that the explanations are about: it follows the engine chosen
-        self.shown_tab: Engine | None = None  # the tab open at the last frame
+        self.explained = self.strategy  # the strategy that the explanations are about: it follows the strategy chosen
+        self.shown_tab: Strategy | None = None  # the tab open at the last frame
         self.automatic = True  # the strategy follows the depth: the GPU while it holds, then C++, then perturbation
         self.automatic_before_split = True  # Split picks the strategies by hand: closing it gives Automatic back
         self.picked_gpu = False  # picked by hand: the GPU draws the picture
@@ -771,77 +923,91 @@ class State:
         # its iterations, and the pixel size it has the digits for
         self.gpu_drawn: tuple[Any, ...] | None = None  # what the GPU's texture shows: a still view is not drawn again
         self.go_to(WHOLE_SET, 300, animate=False)
-        trip = next((zooms for name, _point, zooms in PLACES if name == START_TRIP), None)
+        # A tour from a link: it plays, with a banner. A new one is not saved yet (shared_tour).
+        shared, is_new = open_shared_tour() if IN_BROWSER else ("", False)
+        self.shared_tour, self.banner_tour = shared if is_new else "", shared
+        opening = shared or START_TRIP
+        trip = next((zooms for name, _point, zooms in PLACES if name == opening), None)
+        if IN_BROWSER and self.go_to_link(view_in_address()):  # a link to a view: the page opens on it, paused
+            trip = None
         if trip:  # the page opens on a trip, which plays from its first view
             self.playing = True
-            self.go_to((*trip[0][4], trip[0][0]), trip[0][1], START_TRIP, animate=False, stop=0)
+            self.go_to((*trip[0][4], trip[0][0]), trip[0][1], opening, animate=False, stop=0)
 
-    def tour_engine(self) -> "Engine":
-        """The fastest engine that draws this view right: C++ in double precision, the perturbation deeper"""
+    def tour_strategy(self) -> "Strategy":
+        """The fastest strategy that draws this view right: C++ in double precision, the perturbation deeper"""
         if KERNELS is None:
-            return ENGINES[1]
-        return ENGINES[3] if self.width < WHOLE_SET[2] / 10.0 ** (DOUBLE_ENDS - 1) else ENGINES[2]
+            return STRATEGIES[1]
+        return STRATEGIES[3] if self.width < WHOLE_SET[2] / 10.0 ** (DOUBLE_ENDS - 1) else STRATEGIES[2]
 
-    def seconds_for(self, engine: "Engine", pixels: int) -> float | None:
+    def seconds_for(self, strategy: "Strategy", pixels: int) -> float | None:
         """The time a picture of this many pixels should take, from the pictures already computed here"""
-        taken = sorted(self.costs.get(engine.name, {}).items())
+        taken = sorted(self.costs.get(strategy.name, {}).items())
         if not taken:
             return None
         (small, t_small), (large, t_large) = taken[0], taken[-1]
         per_pixel = (t_large - t_small) / (large - small) if large > small else t_large / large
         return max(t_large + per_pixel * (pixels - large), 0.0)
 
-    def all_pixels_seconds(self, engine: "Engine") -> float | None:
-        """The time all the pixels of the view should take. In a browser, the C++ engines have Web Workers."""
+    def all_pixels_seconds(self, strategy: "Strategy") -> float | None:
+        """The time all the pixels of the view should take. In a browser, the C++ strategies have Web Workers."""
         if self.where is None:
             return None
-        seconds = self.seconds_for(engine, self.where[3] * self.where[4])
-        if seconds is not None and WORKERS is not None and engine.cpp_region:
+        seconds = self.seconds_for(strategy, self.where[3] * self.where[4])
+        if seconds is not None and WORKERS is not None and strategy.cpp_region:
             seconds /= WORKERS.size * WORKERS_EFFICIENCY
         return seconds
 
-    def start_all_pixels(self, side: int, engine: "Engine") -> None:
-        """All the pixels of an engine's picture, from now on computed a little at each frame"""
+    def start_all_pixels(self, side: int, strategy: "Strategy") -> None:
+        """All the pixels of a strategy's picture, from now on computed a little at each frame"""
         if self.where is not None and self.computed is not None:
             center_re, center_im, width, w, h = self.where
             full = View(center_re, center_im, width / w, w, h, self.max_iter, background=True)
-            self.all_pixels = AllPixels(side, engine.compute(full), self.computed, time.perf_counter())
-            debug(f"all the pixels: {engine.name} {w}x{h} workers={WORKERS.size if WORKERS is not None else 0}")
+            self.all_pixels = AllPixels(side, strategy.compute(full), self.computed, time.perf_counter())
+            debug(f"all the pixels: {strategy.name} {w}x{h} workers={WORKERS.size if WORKERS is not None else 0}")
 
-    def add_view(self, name: str, short: str, sentence: str) -> None:
-        """The current view joins my places, and their file"""
+    def view_here(self, name: str, short: str, sentence: str) -> dict[str, Any]:
+        """The current view, in the format of my_places.json"""
         digits = max(6, int(-math.log10(self.width)) + 8)  # enough to find the view again
-        MY_VIEWS.append({"name": name, "re": f"{self.center_re:.{digits}f}", "im": f"{self.center_im:.{digits}f}",
-                         "width": self.width, "iterations": self.max_iter, "short": short, "sentence": sentence})
-        MY_PLACES_FILE.write_text(json.dumps(MY_VIEWS, indent=1) + "\n")
+        view = {"name": name, "re": f"{self.center_re:.{digits}f}", "im": f"{self.center_im:.{digits}f}",
+                "width": self.width, "iterations": self.max_iter, "short": short, "sentence": sentence}
+        return {**view, "author": self.author} if self.author else view
+
+    def save_shared_tour(self) -> None:
+        """The tour opened from a link joins my tours. The page's address forgets it: it is in my tours now."""
+        MY_VIEWS.extend(SHARED_VIEWS)
+        save_my_views(MY_VIEWS)
+        SHARED_VIEWS.clear()
+        load_places()
+        if IN_BROWSER:
+            js.history.replaceState(js.history.state, "", link_to(TOUR_PARAM, ""))
+        self.shared_tour, self.shared_saved_at = "", imgui.get_time()
+
+    def save_place(self, name: str, note: str) -> None:
+        """The current view joins my places, alone: "Save this place" """
+        MY_VIEWS.append({**self.view_here(name, "", note), "kind": PLACE_KIND})
+        save_my_views(MY_VIEWS)
         load_places()
         self.place = name
 
-    def location_text(self) -> str:
-        """The current view as a line of text, to copy: its center, its width, its iterations"""
+    def view_text(self) -> str:
+        """The current view in a link: "re,im,width,iterations" """
         digits = max(6, int(-math.log10(self.width)) + 8)  # enough to find the view again
-        return (f"mandelbrot re={self.center_re:.{digits}f} im={self.center_im:.{digits}f} "
-                f"width={self.width:.6g} iterations={self.max_iter}")
+        return f"{self.center_re:.{digits}f},{self.center_im:.{digits}f},{self.width:.6g},{self.max_iter}"
 
-    def go_to_text(self, text: str) -> bool:
-        """Travels to the view of such a line (the iterations are optional). False: the text is not one."""
-        number = r"\s*=\s*([-+0-9.eE]+)"
-        found = re.search(rf"re{number}.*?im{number}.*?width{number}(?:.*?iterations\s*=\s*(\d+))?", text, re.DOTALL)
+    def go_to_link(self, text: str) -> bool:
+        """At once to the view of a link (view_text's format), paused. False: the text is not one."""
         try:
-            center_re, center_im, width = found.group(1), found.group(2), float(found.group(3))  # type: ignore
+            center_re, center_im, width, max_iter = text.split(",")
             Decimal(center_re), Decimal(center_im)
-        except (AttributeError, ArithmeticError, ValueError):
+            width_in_plane, iterations = float(width), int(max_iter)
+        except (ValueError, ArithmeticError):
             return False
-        if not 10.0 ** -DEEPEST < width < 8:
+        if not 10.0 ** -DEEPEST < width_in_plane < 8 or not 1 <= iterations <= MAX_LINK_ITERATIONS:
             return False
-        self.go_to((center_re, center_im, width), int(found.group(4) or self.max_iter))  # type: ignore
-        self.by_hand = True  # the iterations adapt, if the text gave none
+        self.playing = False
+        self.go_to((center_re, center_im, width_in_plane), iterations, animate=False)
         return True
-
-    def remove_view(self, name: str, width: float) -> None:
-        kept = [view for view in MY_VIEWS if (view["name"], view["width"]) != (name, width)]
-        MY_PLACES_FILE.write_text(json.dumps(kept, indent=1) + "\n")
-        load_places()
 
     def gesture(self) -> None:
         """Called at each move of the view by hand (the wheel, a drag). The moves that follow each other without
@@ -851,6 +1017,7 @@ class State:
             self.remember()
         self.gesture_at = now
         self.stop, self.playing, self.dive = None, False, None  # by hand: no caption, and the trip stops
+        self.tour_card_folded = True  # on a phone, "Build a tour" folds while the view moves
 
     def remember(self) -> None:
         self.history.append((self.center_re, self.center_im, self.width, self.max_iter))
@@ -954,7 +1121,7 @@ STILL_SECONDS = 0.3  # the GPU computes all the pixels once the view stopped for
 NARROW_EM = 36  # a picture narrower than this, in em (a phone): the place and the depth as chips at the top
 DEEPEST = 300  # the deepest zoom, in decades: a double holds numbers down to 1e-308
 GAUGE_DECADES = 60  # the gauge's last decade: deeper pictures take minutes
-DOUBLE_ENDS = 13  # the decade where the engines in double precision start to be wrong
+DOUBLE_ENDS = 13  # the decade where the strategies in double precision start to be wrong
 MARGIN_EM = 0.6  # between the panels over the picture and its edges, in em
 BAR_MAX_EM = 46  # the player's bar, on a wide picture: centered, and at most this wide, in em
 BAR_ROW_EM = 2.6  # the height of its row of buttons, in em: the play disc's diameter
@@ -972,10 +1139,22 @@ SUBTITLES_EM = 54  # the subtitles' panel: at most this wide, in em
 SUBTITLES_ALPHA = 0.74  # its ground: this opaque
 TITLE_FONT, STORY_FONT = 1.28, 1.14  # a view's name and its story, in multiples of the text's size
 TITLE_FONT_PHONE, STORY_FONT_PHONE = 1.07, 1.0  # and on a phone
+CREDIT_FONT = 0.85  # "A tour by ...", above a tour's first title: this much of the story's font
 SUBTITLE_LINES = 3  # on a phone, a view's story shows this many lines, then "more"
 SUBTITLE_FADE_OUT = 0.3  # seconds: a subtitle fades out when a journey starts
 SUBTITLE_FADE_IN = 0.5  # and the next one fades in once it arrived
 HELP_EM = 26  # the help card's width, in em
+TOUR_CARD_EM = 22  # "Build a tour", on a wide picture: this wide, in em
+TOUR_CARD_LINES = 2  # its "What to see there": this many lines (it becomes the view's subtitle)
+TOUR_CARD_ALPHA = 0.94  # its ground: nearly opaque, since its fields are read over the picture
+END_CARD_EM = 30  # the end card, on a wide picture: this wide, in em
+BANNER_EM = 34  # a shared tour's banner, on a wide picture
+PROPOSE_EM = 30  # "Propose this tour…", on a wide picture
+TOUR_CARD_ROWS = 8  # its steps: this many rows, then they scroll (on a phone: half as many)
+UNDO_SECONDS = 6.0  # a step removed: "Undo" shows this long
+WHOLE_STEP = ("Full Mandelbrot set", "We start from the full Mandelbrot set.")  # "Start from the whole set": step 1
+PLACE_CARD_EM = 20  # "Save this place", on a wide picture: this wide, in em
+PLACE_SAVED_SECONDS = 3.0  # a place saved: "Saved in My places" shows this long, in Advanced
 FACTS_EM = 44  # the facts page's column, at most, in em: about 90 characters
 FACT_PICTURE_EM = 13  # a fact's picture beside its text, in em. On a narrow column: above it, as wide as the card.
 FACT_PICTURE_BESIDE_EM = 32  # the column's width from which the pictures go beside the texts, in em
@@ -1035,6 +1214,8 @@ def picture(size: imgui.ImVec2) -> tuple[imgui.ImVec2, int, int]:
         state.advanced_open = False
     elif tapped and state.playing:  # or pauses a tour that plays, as a video
         state.pause()
+    elif tapped:  # or closes the end card
+        state.end_card_closed = (state.place, state.landed_at)
 
     # A journey: its current leg moves the view
     if state.dive:
@@ -1078,13 +1259,13 @@ def picture(size: imgui.ImVec2) -> tuple[imgui.ImVec2, int, int]:
                 remember_picker_known()
         state.playing = state.playing and state.stop is not None
 
-    # The strategy: Automatic follows the depth (the GPU while float32 holds, then the fastest CPU engine that is
+    # The strategy: Automatic follows the depth (the GPU while float32 holds, then the fastest CPU strategy that is
     # right), else the one picked by hand, even where it stops being exact. The GPU only up to its iterations.
     gpu_affords = GPU is not None and state.max_iter <= GPU.max_iter
     on_gpu = gpu_affords and (state.width / w > GPU_DEEPEST_PIXEL if state.automatic else state.picked_gpu)
-    if (state.automatic or state.picked_gpu) and state.tour_engine() is not state.engine:
-        state.engine = state.explained = state.tour_engine()  # the CPU's engine, when the GPU does not draw
-    # Compute, when the view or the engine changed, and again once the view stopped, with a larger budget
+    if (state.automatic or state.picked_gpu) and state.tour_strategy() is not state.strategy:
+        state.strategy = state.explained = state.tour_strategy()  # the CPU's strategy, when the GPU does not draw
+    # Compute, when the view or the strategy changed, and again once the view stopped, with a larger budget
     where = (state.center_re, state.center_im, state.width, w, h)
     if where != state.where:
         state.where, state.moved_at = where, imgui.get_time()
@@ -1102,45 +1283,45 @@ def picture(size: imgui.ImVec2) -> tuple[imgui.ImVec2, int, int]:
     if state.on_gpu and state.fade is None:
         gpu_picture(top_left, w, h)
         return top_left, w, h
-    engines = [state.engine] + ([state.other] if state.other is not None else [])  # two: a split view
-    budget = (MOVING_BUDGET if moving else STILL_BUDGET) / len(engines)  # each engine has its own
+    strategies = [state.strategy] + ([state.other] if state.other is not None else [])  # two: a split view
+    budget = (MOVING_BUDGET if moving else STILL_BUDGET) / len(strategies)  # each strategy has its own
 
-    def affordable_shrink(engine: Engine) -> int:
-        """One pixel out of shrink x shrink: what the engine can compute in its budget"""
-        if engine.name not in state.costs:
+    def affordable_shrink(strategy: Strategy) -> int:
+        """One pixel out of shrink x shrink: what the strategy can compute in its budget"""
+        if strategy.name not in state.costs:
             return 8  # a first, coarse picture measures the cost
-        return next((k for k in (1, 2, 4) if (state.seconds_for(engine, (w // k) * (h // k)) or 0) <= budget), 8)
+        return next((k for k in (1, 2, 4) if (state.seconds_for(strategy, (w // k) * (h // k)) or 0) <= budget), 8)
 
-    shrinks = [affordable_shrink(engine) for engine in engines]
-    wanted = ("/".join(engine.name for engine in engines), *where, state.max_iter)
-    same_view = wanted == state.computed and len(state.shrinks) == len(engines)
+    shrinks = [affordable_shrink(strategy) for strategy in strategies]
+    wanted = ("/".join(strategy.name for strategy in strategies), *where, state.max_iter)
+    same_view = wanted == state.computed and len(state.shrinks) == len(strategies)
     job = state.all_pixels
-    if job is not None and job.wanted != wanted:  # the view moved, or an engine changed: its picture is dropped
+    if job is not None and job.wanted != wanted:  # the view moved, or a strategy changed: its picture is dropped
         job.steps.close()
         state.all_pixels = job = None
     if job is None and same_view and not moving and state.dive is None:
-        # Once the view stopped: all the pixels by themselves, for the first engine that can have them quickly
-        for side, engine in enumerate(engines):
-            quick = (state.all_pixels_seconds(engine) or math.inf) < QUICK_SECONDS
+        # Once the view stopped: all the pixels by themselves, for the first strategy that can have them quickly
+        for side, strategy in enumerate(strategies):
+            quick = (state.all_pixels_seconds(strategy) or math.inf) < QUICK_SECONDS
             if state.shrinks[side] > 1 and (quick or state.playing) and state.cancelled != (wanted, side):
-                state.start_all_pixels(side, engine)
+                state.start_all_pixels(side, strategy)
                 break
         job = state.all_pixels
     if job is not None:  # "All the pixels": a slice of its computation, at each frame
         all_pixels_slice(job, w, h)
     elif not same_view or any(new < old for new, old in zip(shrinks, state.shrinks, strict=True)):
         if not same_view:
-            state.counts, state.each_seconds, state.shrinks = [None] * len(engines), [0.0] * len(engines), []
-        for i, (engine, shrink) in enumerate(zip(engines, shrinks, strict=True)):
+            state.counts, state.each_seconds, state.shrinks = [None] * len(strategies), [0.0] * len(strategies), []
+        for i, (strategy, shrink) in enumerate(zip(strategies, shrinks, strict=True)):
             if same_view and state.shrinks[i] <= shrink:
                 continue  # this side is already as fine: only the other one is computed again
             view = View(state.center_re, state.center_im, state.width / w * shrink, w // shrink, h // shrink,
                         state.max_iter)
             start_time = time.perf_counter()
-            state.counts[i] = whole(engine.compute(view))
+            state.counts[i] = whole(strategy.compute(view))
             state.each_seconds[i] = time.perf_counter() - start_time
-            state.costs.setdefault(engine.name, {})[view.w * view.h] = state.each_seconds[i]
-            debug(f"cpu {engine.name} {view.w}x{view.h} (1/{shrink * shrink}) max_iter={state.max_iter} "
+            state.costs.setdefault(strategy.name, {})[view.w * view.h] = state.each_seconds[i]
+            debug(f"cpu {strategy.name} {view.w}x{view.h} (1/{shrink * shrink}) max_iter={state.max_iter} "
                   f"zoom={depth_text(state.width)}")
             if same_view:
                 state.shrinks[i] = shrink
@@ -1150,11 +1331,11 @@ def picture(size: imgui.ImVec2) -> tuple[imgui.ImVec2, int, int]:
         escaped = state.counts[0][0][state.counts[0][0] < state.max_iter]
         state.late = float(np.percentile(escaped, 90)) if escaped.size else math.inf
 
-    # Color the counts, when they or the palette changed: one picture per engine
+    # Color the counts, when they or the palette changed: one picture per strategy
     painted = (state.computed, tuple(state.shrinks), state.palette)
     if painted != state.painted and state.counts and state.computed is not None:
         state.sides, state.lowest = [], []
-        for counts in state.counts:  # each with its own colors: an engine that is wrong does not spoil the other
+        for counts in state.counts:  # each with its own colors: a strategy that is wrong does not spoil the other
             image = colors(counts, state.computed[-1], state.palette)
             rows, columns = np.arange(h) * image.shape[0] // h, np.arange(w) * image.shape[1] // w
             state.sides.append(image[rows][:, columns])  # stretched to the size of the picture
@@ -1340,6 +1521,8 @@ def depth_text(width: float) -> str:
 THEME_COLORS = {"window_bg": "#1f2023", "popup_bg": "#2d3035", "border": "#3a3d43", "frame_bg": "#27292d",
                 "text": "#e8e9eb", "text_disabled": "#a3a8b0"}
 ACCENT = imgui.ImVec4(0.247, 0.478, 0.839, 1.0)  # the tour's progress, the depth on the gauge
+LIGHT_ACCENT = imgui.ImVec4(0.553, 0.702, 0.941, 1.0)  # the share family's glyphs
+GOLD = imgui.ImVec4(0.949, 0.784, 0.420, 1.0)  # a tour's credit: "A tour by ..."
 PANEL_ALPHA = 0.82  # the panels over the picture: their ground, this opaque
 
 
@@ -1441,12 +1624,12 @@ def strategy_label() -> str:
     state = STATE
     assert state is not None
     if not state.automatic:
-        return "GPU" if state.picked_gpu else state.engine.name
-    return f"Automatic: {'GPU' if state.on_gpu else state.engine.name}"
+        return "GPU" if state.picked_gpu else state.strategy.name
+    return f"Automatic: {'GPU' if state.on_gpu else state.strategy.name}"
 
 
 def strategy_menu(popup: str, narrow: bool) -> None:
-    """The strategies: Automatic first, then the engines of the CPU, each with how deep it stays exact, then the
+    """The strategies: Automatic first, then the strategies of the CPU, each with how deep it stays exact, then the
     GPU. On a phone, shorter notes."""
     state = STATE
     assert state is not None
@@ -1454,16 +1637,16 @@ def strategy_menu(popup: str, narrow: bool) -> None:
         return
     note_at = em_size(11 if narrow else 12)
     automatic = "Automatic" if narrow else "Automatic: the fastest that stays exact"
-    if menu_item(automatic, f"here: {'GPU' if state.on_gpu else state.engine.name}", state.automatic,
+    if menu_item(automatic, f"here: {'GPU' if state.on_gpu else state.strategy.name}", state.automatic,
                  note_at if narrow else em_size(18)):
         state.automatic, state.picked_gpu = True, False
     heading("On the CPU")
-    for engine in ENGINES:
-        imgui.begin_disabled(bool(engine.cpp_region) and KERNELS is None)
-        if menu_item(engine.name, exact_note(engine.exact_to, narrow), not state.automatic and not state.picked_gpu
-                     and engine is state.engine, note_at):
+    for strategy in STRATEGIES:
+        imgui.begin_disabled(bool(strategy.cpp_region) and KERNELS is None)
+        if menu_item(strategy.name, exact_note(strategy.exact_to, narrow), not state.automatic and not state.picked_gpu
+                     and strategy is state.strategy, note_at):
             state.automatic, state.picked_gpu = False, False
-            state.engine = state.explained = engine  # the explanations follow the strategy, when it changes
+            state.strategy = state.explained = strategy  # the explanations follow the strategy, when it changes
         imgui.end_disabled()
     if KERNELS is None:
         imgui.text_disabled("The C++ strategies need a C++ compiler (c++ or cl) at the first run.")
@@ -1475,15 +1658,15 @@ def strategy_menu(popup: str, narrow: bool) -> None:
     imgui.end_popup()
 
 
-def engine_menu(popup: str, current: Engine, other: Engine | None, narrow: bool) -> Engine:
-    """A side of the split view: the engines of the CPU, opened by a menu_button. Returns the chosen one."""
+def split_strategy_menu(popup: str, current: Strategy, other: Strategy | None, narrow: bool) -> Strategy:
+    """A side of the split view: the strategies of the CPU, opened by a menu_button. Returns the chosen one."""
     chosen = current
     if begin_popup(popup):
-        for engine in ENGINES:
-            imgui.begin_disabled(engine is other or (bool(engine.cpp_region) and KERNELS is None))
-            if menu_item(engine.name, exact_note(engine.exact_to, narrow), engine is current,
+        for strategy in STRATEGIES:
+            imgui.begin_disabled(strategy is other or (bool(strategy.cpp_region) and KERNELS is None))
+            if menu_item(strategy.name, exact_note(strategy.exact_to, narrow), strategy is current,
                          em_size(11 if narrow else 12)):
-                chosen = engine
+                chosen = strategy
             imgui.end_disabled()
         imgui.end_popup()
     return chosen
@@ -1547,60 +1730,365 @@ def where_we_are() -> str:
     return in_view[0] if in_view else "Uncharted waters"
 
 
-def add_view_popup(narrow: bool) -> None:
-    """Three texts, and the current view joins my places. On a phone, each label above its field, as wide as the
-    screen."""
+def my_tours() -> list[str]:
+    """My tours: their names, in the order they were made. A tour of the page that I edited is one of them."""
+    return list(dict.fromkeys(view["name"] for view in MY_VIEWS if not is_my_place(view)))
+
+
+def accent_button(label: str) -> bool:
+    """A button in the accent color, with white text"""
+    for col in (imgui.Col_.button, imgui.Col_.button_hovered, imgui.Col_.button_active):
+        imgui.push_style_color(col, ACCENT)
+    imgui.push_style_color(imgui.Col_.text, imgui.ImVec4(1, 1, 1, 1))
+    clicked = imgui.button(label)
+    imgui.pop_style_color(4)
+    return clicked
+
+
+def same_line_if_fits(label: str) -> None:
+    """Before a button: on the line of the previous item, or on the next line when it would not fit"""
+    style = imgui.get_style()
+    needed = imgui.calc_text_size(label.split("##")[0]).x + 2 * style.frame_padding.x
+    imgui.same_line()
+    if imgui.get_content_region_avail().x < needed:
+        imgui.new_line()
+
+
+def tour_steps(tour: str) -> list[dict[str, Any]]:
+    """A tour's steps, as views: those of my tour, or those of a tour of the page, or none (a new tour)"""
+    if tour in my_tours():
+        return [view for view in MY_VIEWS if view["name"] == tour and not is_my_place(view)]
+    zooms = next((zooms for name, _point, zooms in PLACES[1:] if name == tour and len(zooms) > 1), [])
+    return [{"name": tour, "re": point[0], "im": point[1], "width": width, "iterations": max_iter, "short": short,
+             "sentence": story} for width, max_iter, short, story, point in zooms]
+
+
+def editable_steps(tour: str) -> list[int]:
+    """The places of a tour's steps in MY_VIEWS, to change them. A tour of the page is first copied into my tours,
+    where it replaces the page's one: the page's tour itself never changes."""
+    if tour not in my_tours():
+        MY_VIEWS.extend(tour_steps(tour))
+    return [i for i, view in enumerate(MY_VIEWS) if view["name"] == tour and not is_my_place(view)]
+
+
+def save_steps() -> None:
+    save_my_views(MY_VIEWS)
+    load_places()
+
+
+def go_to_step(tour: str, step: dict[str, Any]) -> None:
+    """To a step of a tour, as its tick on the bar goes there"""
     state = STATE
     assert state is not None
-    viewport, margin = imgui.get_main_viewport(), em_size(MARGIN_EM)
-    screen = viewport.work_size.x - 2 * margin
-    above_button = imgui.get_item_rect_min()
-    if narrow:  # the screen's width, from its margin
-        imgui.set_next_window_size_constraints((screen, 0), (screen, imgui.FLT_MAX))
-        above_button.x = viewport.work_pos.x + margin
-    imgui.set_next_window_pos(above_button, imgui.Cond_.always, (0, 1))
-    if not imgui.begin_popup("add view"):
+    zooms = next((zooms for name, _point, zooms in PLACES if name == tour), [])
+    point = (step["re"], step["im"])
+    stop = next((i for i, zoom in enumerate(zooms) if (zoom[0], zoom[4]) == (step["width"], point)), None)
+    state.playing = False
+    state.go_to((*point, step["width"]), step["iterations"], tour, stop=stop)
+
+
+def help_toggle(key: str, alone: bool) -> None:
+    """A ? that opens a help inside the card, or closes it: a tap works on a phone, where a tooltip does not.
+    Alone: the other helps close."""
+    state = STATE
+    assert state is not None
+    opened = key in state.helps_open
+    if opened:
+        imgui.push_style_color(imgui.Col_.button, ACCENT)
+    if imgui.small_button(f"?##help {key}"):
+        state.helps_open = set() if opened else {key} if alone else state.helps_open | {key}
+    if opened:
+        imgui.pop_style_color()
+
+
+CARD_HELPS = {  # the helps of "Build a tour", opened with their ?
+    "card": ["Build a tour, view by view: move to a view, give it a title and what to see there, then Add.",
+             "A tap on a step goes back to it. The next Add goes after it.",
+             f"{icons_fontawesome_6.ICON_FA_PEN} edits a step, {icons_fontawesome_6.ICON_FA_TRASH} removes it. Your "
+             "tours are in the places menu, under My tours."],
+    "tour": ["A new tour starts empty. The menu lists your tours.",
+             "Edit an existing tour (advanced): a tour of the page becomes one of your tours at its first change. "
+             "The page's own tour stays as it is."],
+    "step": ["The title shows above the subtitles, and \"What to see there\" becomes the subtitle: two short lines "
+             "read best."],
+}
+
+
+def card_help(key: str) -> None:
+    """The help that help_toggle(key) opens: a framed text in the card"""
+    state = STATE
+    assert state is not None
+    if key not in state.helps_open:
         return
-    imgui.text_wrapped(f"Add this view to my places (zoom {zoom_number(state.width)})")
-    labels = ["Place", "Name of this view", "What to see there"]
-    hints = ["An existing place: one more of its zooms. A new name: a new place.", "A few words, for the menu.", ""]
-    field = screen - 2 * imgui.get_style().window_padding.x  # a field's width on a phone
-    for i, (label, hint) in enumerate(zip(labels, hints, strict=True)):
-        if narrow:
-            imgui.text(label)
-            if hint:
-                imgui.same_line()
-                imgui_kit.help_marker(hint)
-            imgui.set_next_item_width(field - (imgui.get_frame_height() + 1 if i == 0 else 0))
-        else:
-            imgui.set_next_item_width(em_size(22 if i == 2 else 14))
-        _, state.new_view[i] = imgui.input_text(f"##{label}", state.new_view[i])
-        if i == 0:  # an arrow beside the place's field: the list of the existing places
-            imgui.same_line(0, 1)
-            if imgui.arrow_button("##pick a place", imgui.Dir.down):
-                imgui.open_popup("pick a place")
-            imgui.set_item_tooltip("Pick an existing place")
-            if imgui.begin_popup("pick a place"):
-                for name, _point, _zooms in PLACES[1:]:
-                    if imgui.selectable(name, name == state.new_view[0])[0]:
-                        state.new_view[0] = name
-                imgui.end_popup()
-        if not narrow:
-            imgui.same_line()
-            imgui.text(label)
-            if hint:
-                imgui.same_line()
-                imgui_kit.help_marker(hint)
-    name, short, sentence = (text.strip() for text in state.new_view)
-    imgui.begin_disabled(not name or not short)
-    if imgui.button("Add"):
-        state.add_view(name, short, sentence)
-        imgui.close_current_popup()
-    imgui.end_disabled()
-    imgui.push_style_color(imgui.Col_.text, imgui.get_style_color_vec4(imgui.Col_.text_disabled))
-    imgui.text_wrapped(f"Saved in {MY_PLACES_FILE}")  # a full path: long, on a line of its own
+    imgui.push_style_color(imgui.Col_.child_bg, imgui.ImVec4(ACCENT.x, ACCENT.y, ACCENT.z, 0.15))
+    imgui.begin_child(f"##help {key}", (0, 0), imgui.ChildFlags_.borders | imgui.ChildFlags_.auto_resize_y)
+    for paragraph in CARD_HELPS[key]:
+        imgui.text_wrapped(paragraph)
+    imgui.end_child()
     imgui.pop_style_color()
-    imgui.end_popup()
+
+
+def index_after_removal(step: int | None, removed: int) -> int | None:
+    """A step's index once another step is removed: None when it was that one"""
+    if step is None or step == removed:
+        return None
+    return step - 1 if step > removed else step
+
+
+def new_tour_name() -> str:
+    """A name for a tour started without one"""
+    taken = {name for name, _point, _zooms in PLACES}
+    return next(name for name in ["My first tour", *(f"My tour {n}" for n in range(2, 1000))] if name not in taken)
+
+
+def steps_list(tour: str, steps: list[dict[str, Any]], narrow: bool) -> int | None:
+    """The tour's steps, numbered: a tap goes to a step and selects it (a blue line shows where the next Add
+    goes), the pen edits it (an orange frame), the bin removes it. Returns the step to remove."""
+    state = STATE
+    assert state is not None
+    style = imgui.get_style()
+    row = imgui.get_frame_height()
+    rows = min(len(steps), TOUR_CARD_ROWS // (2 if narrow else 1))
+    imgui.begin_child("##steps", (0, rows * row + (rows - 1) * style.item_spacing.y))
+    draw_list = imgui.get_window_draw_list()
+    actions = 2 * row + 2 * style.item_spacing.x  # the pen and the bin, at the right of a step
+    remove = None
+    imgui.push_style_var(imgui.StyleVar_.selectable_text_align, (0, 0.5))
+    for k, step in enumerate(steps):
+        label = f"{k + 1}. {step['short'] or 'The whole set'}##step {k}"
+        row_size = (imgui.get_content_region_avail().x - actions, row)
+        if imgui.selectable(label, k == state.selected_step, size=row_size)[0]:
+            state.selected_step = None if k == state.selected_step else k
+            if state.selected_step is not None:
+                go_to_step(tour, step)
+        low, high = imgui.get_item_rect_min(), imgui.get_item_rect_max()
+        if k == state.edited_step:
+            draw_list.add_rect(low, high, imgui.get_color_u32(hex_color("#f2a63b")), style.frame_rounding)
+        if k == state.selected_step and state.edited_step is None and k < len(steps) - 1:  # the next Add goes here
+            y = high.y + style.item_spacing.y / 2
+            draw_list.add_line((low.x, y), (high.x + actions, y), imgui.get_color_u32(ACCENT), 2.0)
+        imgui.same_line()
+        if imgui.button(f"{icons_fontawesome_6.ICON_FA_PEN}##edit {k}", (row, row)):
+            state.edited_step = state.selected_step = k
+            state.new_view[1:] = [step["short"], step["sentence"]]
+            go_to_step(tour, step)
+        imgui.same_line()
+        if imgui.button(f"{icons_fontawesome_6.ICON_FA_TRASH}##remove {k}", (row, row)):
+            remove = k
+    imgui.pop_style_var()
+    imgui.end_child()
+    return remove
+
+
+def author_field(name: str) -> None:
+    """In "Build a tour": the author's name, remembered for the next tours. A tour of mine gets it at once."""
+    state = STATE
+    assert state is not None
+    imgui.text_disabled("Your name, as the author")
+    imgui.set_next_item_width(imgui.get_content_region_avail().x)
+    changed, state.author = imgui.input_text_with_hint("##author", "Credited as: A tour by …", state.author)
+    if changed:
+        hello_imgui.save_lasting_pref(AUTHOR_PREF, state.author)
+    if imgui.is_item_deactivated_after_edit() and name in my_tours():
+        for view in MY_VIEWS:
+            if view["name"] == name and not is_my_place(view):
+                view["author"] = state.author.strip()
+        save_steps()
+
+
+def tour_card_foot(name: str, steps: list[dict[str, Any]]) -> None:
+    """At the foot of "Build a tour": Share this tour, and Propose this tour… (greyed before a tour of mine has two
+    steps: one view is a place)"""
+    state = STATE
+    assert state is not None
+    ready = name in my_tours() and len(steps) > 1
+    if family_button(SHARE_GLYPH, "Share this tour", ready):
+        state.tour_shared_at = share_or_copy(tour_link(name), name)
+    same_line_if_fits(f"{PROPOSE_GLYPH}  Propose this tour…")
+    if family_button(PROPOSE_GLYPH, "Propose this tour…", ready):
+        state.propose_tour = name
+    link_note(state.tour_shared_at, "Link copied: whoever opens it plays your tour", "The copy failed")
+
+
+def tour_card(top_left: imgui.ImVec2, w: int, narrow: bool, bar_top: float) -> float:
+    """"Build a tour", docked at the top left (a phone: at the top, folded to one line while the view moves): the
+    tour's name and its steps, then the form of a step, whose Add adds this view. Each ? opens a help in the card.
+    It stays above the bar (it scrolls when taller), and open between adds: x or Escape closes it. Returns its
+    bottom."""
+    state = STATE
+    assert state is not None
+    margin = em_size(MARGIN_EM)
+    style = imgui.get_style()
+    name = state.new_view[0].strip()
+    steps = tour_steps(name)
+    if name != state.card_tour:  # another tour: no step selected
+        state.card_tour, state.selected_step, state.edited_step = name, None, None
+    if state.selected_step is not None and state.selected_step >= len(steps):
+        state.selected_step = None
+    width = w - 2 * margin if narrow else min(em_size(TOUR_CARD_EM), w - 2 * margin)
+    imgui.set_next_window_size_constraints((width, 0), (width, bar_top - top_left.y - 2 * margin))
+    begin_over_picture("##tour card", imgui.ImVec2(top_left.x + margin, top_left.y + margin), imgui.ImVec2(width, 0),
+                       TOUR_CARD_ALPHA)
+    close = imgui.get_frame_height()
+    folded = narrow and state.tour_card_folded
+    if folded:  # one line: a tap unfolds it
+        label = f"Building {name or 'a new tour'}, {len(steps)} step{'' if len(steps) == 1 else 's'}"
+        imgui.push_style_color(imgui.Col_.button, imgui.ImVec4(0, 0, 0, 0))
+        if imgui.button(f"{label}  {icons_fontawesome_6.ICON_FA_CARET_DOWN}", (width - close * 2, 0)):
+            state.tour_card_folded = False
+        imgui.pop_style_color()
+    else:
+        imgui.push_font(rich_md.get_font(rich_md.MarkdownFontSpec(bold_=True)).font, imgui.get_style().font_size_base)
+        imgui.align_text_to_frame_padding()
+        imgui.text(f"{icons_fontawesome_6.ICON_FA_MAP}  Build a tour")
+        imgui.pop_font()
+        imgui.same_line()
+        imgui.text_disabled(f"zoom {depth_text(state.width)}")  # of the view that Add would add
+        imgui.same_line(imgui.get_window_width() - style.window_padding.x - close - style.item_spacing.x
+                        - imgui.calc_text_size("?").x - 2 * style.frame_padding.x)
+        help_toggle("card", narrow)
+    imgui.same_line(imgui.get_window_width() - style.window_padding.x - close)
+    escape = imgui.is_key_pressed(imgui.Key.escape)
+    if imgui.button(f"{icons_fontawesome_6.ICON_FA_XMARK}##close card", (close, close)) or \
+            (escape and state.edited_step is None):
+        state.tour_card_open = False
+    elif escape:  # Escape first leaves the edit of a step
+        state.edited_step, state.new_view[1:] = None, ["", ""]
+    if folded:
+        return top_left.y + margin + end_over_picture().y
+    if narrow and state.helps_open:  # a phone: the help alone, since a finger cannot scroll the card over the picture
+        for key in CARD_HELPS:
+            card_help(key)
+        if imgui.button(f"{icons_fontawesome_6.ICON_FA_ARROW_LEFT}  Back to the card"):
+            state.helps_open = set()
+        return top_left.y + margin + end_over_picture().y
+    card_help("card")
+
+    imgui.text_disabled("Tour")
+    imgui.same_line()
+    help_toggle("tour", narrow)
+    card_help("tour")
+    field = imgui.get_content_region_avail().x
+    imgui.set_next_item_width(field - close - 1)
+    if state.focus_tour_name:
+        imgui.set_keyboard_focus_here()
+        state.focus_tour_name = False
+    _, state.new_view[0] = imgui.input_text_with_hint("##tour", "Name of the new tour", state.new_view[0])
+    imgui.same_line(0, 1)
+    if imgui.arrow_button("##pick a tour", imgui.Dir.down):
+        imgui.open_popup("pick a tour")
+    if begin_popup("pick a tour"):
+        if imgui.selectable(f"{icons_fontawesome_6.ICON_FA_PLUS}  New tour", False)[0]:
+            state.new_view = ["", "", ""]
+        mine = my_tours()
+        if mine:
+            heading("My tours")
+        for title in mine:
+            if imgui.selectable(title, title == name)[0]:
+                state.new_view[0] = title
+        page_tours = [title for title, _point, zooms in PLACES[1:] if len(zooms) > 1 and title not in mine]
+        if page_tours and imgui.begin_menu("Edit an existing tour (advanced)"):
+            for title in page_tours:
+                if imgui.selectable(title, False)[0]:
+                    state.new_view[0] = title
+            imgui.end_menu()
+        imgui.end_popup()
+    if state.new_view[0].strip() != name:  # typed or picked: the steps of that tour
+        name = state.new_view[0].strip()
+        steps = tour_steps(name)
+        state.card_tour, state.selected_step, state.edited_step = name, None, None
+    author_field(name)
+    # A name of a place of one view is taken: a tour of that name would replace the place
+    taken = name not in my_tours() and any(title == name and len(zooms) == 1 for title, _point, zooms in PLACES)
+
+    if not steps:  # a new tour: its first step can be the whole set
+        imgui.push_style_color(imgui.Col_.border, ACCENT)
+        imgui.begin_child("##start", (0, 0), imgui.ChildFlags_.borders | imgui.ChildFlags_.auto_resize_y)
+        imgui.text_wrapped("Start from the whole set: step 1 shows it, then move and add the next view.")
+        if accent_button(f"{icons_fontawesome_6.ICON_FA_HOUSE}  Add the whole set as step 1"):
+            name = name if name and not taken else new_tour_name()
+            MY_VIEWS.append({"name": name, "re": WHOLE_SET[0], "im": WHOLE_SET[1], "width": WHOLE_SET[2],
+                             "iterations": 300, "short": WHOLE_STEP[0], "sentence": WHOLE_STEP[1]})
+            save_steps()
+            state.new_view[0] = state.card_tour = name
+            steps, state.selected_step, state.removed_step, taken = tour_steps(name), 0, None, False
+            go_to_step(name, steps[0])
+        imgui.end_child()
+        imgui.pop_style_color()
+    else:
+        remove = steps_list(name, steps, narrow)
+        if remove is not None:  # at once, with Undo for a moment
+            before = [dict(view) for view in MY_VIEWS]
+            positions = editable_steps(name)
+            del MY_VIEWS[positions[remove]]
+            save_steps()
+            state.removed_step = (before, remove + 1, imgui.get_time(), name)
+            state.selected_step = index_after_removal(state.selected_step, remove)
+            state.edited_step = index_after_removal(state.edited_step, remove)
+            if state.edited_step is None:
+                state.new_view[1:] = ["", ""]
+            steps = tour_steps(name)
+    removed = state.removed_step
+    if removed is not None and removed[3] == name and imgui.get_time() - removed[2] < UNDO_SECONDS:
+        imgui.align_text_to_frame_padding()
+        imgui.text_disabled(f"Step {removed[1]} removed")
+        imgui.same_line()
+        if imgui.button(f"{icons_fontawesome_6.ICON_FA_ROTATE_LEFT}  Undo"):
+            MY_VIEWS[:] = removed[0]
+            save_steps()
+            state.removed_step, state.selected_step, state.edited_step = None, removed[1] - 1, None
+            steps = tour_steps(name)
+    tour_card_foot(name, steps)
+
+    imgui.separator()
+    k, selected = state.edited_step, state.selected_step
+    after = selected if selected is not None and selected < len(steps) - 1 else None  # an Add inserts after it
+    if k is not None:
+        form_title = f"Editing step {k + 1}"
+    else:
+        form_title = f"New step after {after + 1}: this view" if after is not None else "New step: this view"
+    imgui.text_disabled(form_title)
+    imgui.same_line()
+    help_toggle("step", narrow)
+    card_help("step")
+    imgui.text_disabled("Title")
+    imgui.set_next_item_width(field)
+    _, state.new_view[1] = imgui.input_text_with_hint("##step title", "e.g. The second minibrot", state.new_view[1])
+    imgui.text_disabled("What to see there")
+    lines = imgui.get_text_line_height() * TOUR_CARD_LINES + style.frame_padding.y * 2
+    _, state.new_view[2] = imgui.input_text_multiline("##what to see", state.new_view[2], (field, lines))
+    short, sentence = state.new_view[1].strip(), state.new_view[2].strip()
+    if k is None:
+        imgui.begin_disabled(not name or taken)
+        add = f"Add after {after + 1}" if after is not None else "Add this view"
+        if accent_button(f"{icons_fontawesome_6.ICON_FA_PLUS}  {add}"):
+            positions = editable_steps(name)
+            at = positions[selected] + 1 if selected is not None else positions[-1] + 1 if positions else len(MY_VIEWS)
+            MY_VIEWS.insert(at, state.view_here(name, short or f"View {len(steps) + 1}", sentence))
+            save_steps()
+            state.selected_step = selected + 1 if selected is not None else len(steps)
+            state.new_view[1:], state.removed_step, state.tour_card_folded = ["", ""], None, narrow
+        imgui.end_disabled()
+    else:
+        save_label, use_label = f"{icons_fontawesome_6.ICON_FA_CHECK}  Save step {k + 1}", \
+            f"{icons_fontawesome_6.ICON_FA_CROSSHAIRS}  Use this view"
+        saved = accent_button(save_label)
+        same_line_if_fits(use_label)
+        moved = imgui.button(use_label)  # the step moves to the view in the picture, with its texts
+        same_line_if_fits("Cancel")
+        if saved or moved:
+            positions = editable_steps(name)
+            texts = {"short": short or f"View {k + 1}", "sentence": sentence}
+            MY_VIEWS[positions[k]].update(state.view_here(name, **texts) if moved else texts)
+            save_steps()
+        if imgui.button("Cancel") or saved or moved:
+            state.edited_step, state.new_view[1:], state.removed_step = None, ["", ""], None
+    imgui.push_style_color(imgui.Col_.text, imgui.get_style_color_vec4(imgui.Col_.text_disabled))
+    if taken:
+        imgui.text_wrapped(f"\"{name}\" is a place of the page: give the tour another name.")
+    imgui.text_wrapped(my_places_where())
+    imgui.pop_style_color()
+    return top_left.y + margin + end_over_picture().y
 
 
 def tour_now() -> tuple[str, list[Zoom]] | None:
@@ -1616,6 +2104,19 @@ def view_label(view: Zoom) -> str:
     return f"Zoom 10^{math.floor(math.log10(zoom))}: {view[2]}" if zoom >= 1e6 else f"Zoom {zoom:.0f}: {view[2]}"
 
 
+def tour_menu_item(name: str, byline: str, selected: bool) -> bool:
+    """A tour in the places menu: its name, and under it, dimmed, its author and its views. Whether it was picked."""
+    line = imgui.get_text_line_height()
+    gap = imgui.get_style().item_spacing.y / 2
+    width = max(imgui.calc_text_size(name).x, imgui.calc_text_size(byline).x)
+    clicked = imgui.selectable(f"##tour {name}", selected, size=(width, 2 * line + gap))[0]
+    low = imgui.get_item_rect_min()
+    draw_list = imgui.get_window_draw_list()
+    draw_list.add_text(low, imgui.get_color_u32(imgui.Col_.text), name)
+    draw_list.add_text((low.x, low.y + line + gap), imgui.get_color_u32(imgui.Col_.text_disabled), byline)
+    return clicked
+
+
 def places_menu(popup: str, place: str) -> None:
     """The tours (several views, played in turn), the places, my places, and a location to paste"""
     state = STATE
@@ -1624,32 +2125,39 @@ def places_menu(popup: str, place: str) -> None:
         return
     if not picker_known():  # the visitor found the picker: no hint for it
         remember_picker_known()
-    for title, tours in (("Tours", True), ("Places", False)):
-        heading(title)
-        for name, _point, zooms in PLACES:
-            if (len(zooms) > 1) != tours:
-                continue
+    mine = my_tours()
+    my_places = [view for view in MY_VIEWS if is_my_place(view)]
+    places_of_mine = {view["name"] for view in my_places}
+    for title, tours in (("Tours", True), ("My tours", True), ("Places", False)):
+        listed = [(name, zooms) for name, _point, zooms in PLACES if name not in places_of_mine and
+                  (name in mine if title == "My tours" else name not in mine and (len(zooms) > 1) == tours)]
+        if listed:
+            heading(title)
+        for name, zooms in listed:  # a tour of mine is listed from its first view
             deepest = math.floor(math.log10(WHOLE_SET[2] / zooms[-1][0]))
-            note = f"{len(zooms)} views, to 10^{deepest}" if tours else ""
-            if menu_item(name, note, name == place, em_size(11)):
-                state.playing = tours  # a tour plays from its start
+            note = f"{len(zooms)} view{'' if len(zooms) == 1 else 's'}" if tours else ""
+            if tours and deepest >= 1:
+                note += f", to 10^{deepest}"
+            picked = tour_menu_item(name, f"by {tour_author(name)} · {note}", name == place) if tours \
+                else menu_item(name, note, name == place, em_size(11))
+            if picked:
+                state.playing = len(zooms) > 1  # a tour plays from its start
                 state.go_to((*zooms[0][4], zooms[0][0]), zooms[0][1], name, stop=0)
-    if MY_VIEWS and imgui.begin_menu("My places"):  # the views added with "Add to my places"
-        for view in MY_VIEWS:
-            if imgui.selectable(f"{view['name']}: {view['short']}##{view['width']}", False,
+    if my_places and imgui.begin_menu("My places"):  # the views saved with "Save this place"
+        for view in my_places:
+            if imgui.selectable(f"{view['name']}##place", view["name"] == place,
                                 imgui.SelectableFlags_.no_auto_close_popups)[0]:
-                state.go_to((view["re"], view["im"], view["width"]), view["iterations"], view["name"])
+                state.playing = False
+                state.go_to((view["re"], view["im"], view["width"]), view["iterations"], view["name"], stop=0)
                 imgui.close_current_popup()
             imgui.same_line()
-            if imgui.small_button(f"{icons_fontawesome_6.ICON_FA_TRASH}##{view['width']}"):
-                state.remove_view(view["name"], view["width"])
-            imgui.set_item_tooltip("Remove this view from my places")
+            if imgui.small_button(f"{icons_fontawesome_6.ICON_FA_TRASH}##{view['name']}"):
+                MY_VIEWS.remove(view)
+                save_my_views(MY_VIEWS)
+                load_places()
+            imgui.set_item_tooltip("Remove this place")
         imgui.end_menu()
     imgui.separator()
-    if imgui.selectable(f"{icons_fontawesome_6.ICON_FA_PASTE}  Paste a location", False)[0]:
-        if not state.go_to_text(imgui.get_clipboard_text() or ""):
-            state.paste_failed_at = imgui.get_time()
-    imgui.set_item_tooltip("Go to a location copied as text with \"Copy its location\", in Advanced")
     if imgui.selectable(f"{icons_fontawesome_6.ICON_FA_LIGHTBULB}  Facts about the Mandelbrot set", False)[0]:
         state.facts_open, state.facts_resume, state.playing = True, state.playing, False
     imgui.end_popup()
@@ -1844,8 +2352,6 @@ def player_bar(top_left: imgui.ImVec2, w: int, h: int, narrow: bool) -> tuple[fl
         menu_button(place, "places")
         state.picker_rect = (imgui.get_item_rect_min(), imgui.get_item_rect_max())
         places_menu("places", place)
-    if imgui.get_time() - state.paste_failed_at < 3:
-        imgui.set_tooltip("The clipboard holds no location (a text with re=, im= and width=).")
 
     # At the right end: the zoom, the help, the explanations, Advanced. What does not fit is left out, or shorter.
     zoom = f"zoom {depth_text(state.width)}"
@@ -1911,6 +2417,11 @@ def greedy_lines(text: str, width: float) -> list[str]:
 
 
 def wrapped_lines(text: str, width: float) -> list[str]:
+    """The text cut into lines of at most this width: at its line breaks, then each paragraph into even lines"""
+    return [line for paragraph in text.split("\n") for line in even_lines(paragraph, width)]
+
+
+def even_lines(text: str, width: float) -> list[str]:
     """The text cut into as few lines as at this width, but of even lengths: no word left alone on the last line"""
     count = len(greedy_lines(text, width))
     low, high = 0.0, width  # the narrowest width that still gives that many lines, by bisection
@@ -1920,10 +2431,10 @@ def wrapped_lines(text: str, width: float) -> list[str]:
     return greedy_lines(text, high)
 
 
-def subtitles(top_left: imgui.ImVec2, w: int, bar_top: float, narrow: bool) -> None:
+def subtitles(top_left: imgui.ImVec2, w: int, bar_top: float, narrow: bool) -> float | None:
     """Above the bar, as a film's subtitles, in one rounded panel: the view's name, and what to see there. They fade
     out when a journey starts, and in once it arrived. On a phone, the story shows three lines, then "more"
-    unfolds it."""
+    unfolds it. Returns the panel's top, once it is fully shown."""
     state = STATE
     assert state is not None
     now = imgui.get_time()
@@ -1936,10 +2447,11 @@ def subtitles(top_left: imgui.ImVec2, w: int, bar_top: float, narrow: bool) -> N
     index = state.subtitled
     hidden = state.advanced_open or (narrow and state.gauge_open)  # the panel or the gauge is over them
     if hidden or index is None or index >= len(views) or alpha <= 0:
-        return
+        return None
     if alpha < 1:
         hello_imgui.set_item_is_live()  # a fade goes on by itself
     _width, _max_iter, short, story, _point = views[index]
+    credit = f"A tour by {tour_author(state.place)}" if index == 0 and len(views) > 1 else ""
     base = imgui.get_style().font_size_base
     title_size, story_size = base * (TITLE_FONT_PHONE if narrow else TITLE_FONT), \
         base * (STORY_FONT_PHONE if narrow else STORY_FONT)
@@ -1953,6 +2465,10 @@ def subtitles(top_left: imgui.ImVec2, w: int, bar_top: float, narrow: bool) -> N
     titles = wrapped_lines(short, width)
     title_widths = [imgui.calc_text_size(title).x for title in titles]
     title_line = imgui.get_font_size() * 1.15 + gap
+    imgui.pop_font()
+    imgui.push_font(None, story_size * CREDIT_FONT)
+    credit_width = imgui.calc_text_size(credit).x if credit else 0.0
+    credit_line = imgui.get_font_size() * 1.15 + gap if credit else 0.0
     imgui.pop_font()
     imgui.push_font(None, story_size)
     story_line = imgui.get_font_size() * 1.15 + gap
@@ -1968,15 +2484,22 @@ def subtitles(top_left: imgui.ImVec2, w: int, bar_top: float, narrow: bool) -> N
                    for i, line in enumerate(lines)]
     imgui.pop_font()
     if not titles and not lines:
-        return
-    panel = imgui.ImVec2(max(title_widths + line_widths) + 2 * pad.x,
-                         len(titles) * title_line + len(lines) * story_line - gap + 2 * pad.y)
+        return None
+    panel = imgui.ImVec2(max(title_widths + line_widths + [credit_width]) + 2 * pad.x,
+                         credit_line + len(titles) * title_line + len(lines) * story_line - gap + 2 * pad.y)
     center_x = top_left.x + w / 2
     y = bar_top - em_size(MARGIN_EM) - panel.y
+    top = y
     draw_list = imgui.get_window_draw_list()
     draw_list.add_rect_filled((center_x - panel.x / 2, y), (center_x + panel.x / 2, y + panel.y),
                               imgui.IM_COL32(15, 18, 32, int(255 * SUBTITLES_ALPHA * alpha)), em_size(0.55))
     y += pad.y
+    if credit:
+        imgui.push_font(None, story_size * CREDIT_FONT)
+        draw_list.add_text((center_x - credit_width / 2, y),
+                           imgui.get_color_u32(imgui.ImVec4(GOLD.x, GOLD.y, GOLD.z, alpha)), credit)
+        imgui.pop_font()
+        y += credit_line
     imgui.push_font(bold, title_size)
     for title, title_width in zip(titles, title_widths, strict=True):
         draw_list.add_text((center_x - title_width / 2, y), imgui.IM_COL32(255, 255, 255, int(255 * alpha)), title)
@@ -2000,6 +2523,161 @@ def subtitles(top_left: imgui.ImVec2, w: int, bar_top: float, narrow: bool) -> N
             imgui.end_child()
         y += story_line
     imgui.pop_font()
+    return top if alpha >= 1 else None
+
+
+def end_card(top_left: imgui.ImVec2, w: int, bar_top: float, narrow: bool) -> bool:
+    """When a tour's last view has rested END_CARD_SECONDS, in the subtitles' place: "The end of <tour>", its author,
+    then Replay, Share this tour, Propose (a tour of mine), and Next tour when the view names one (tours.json:
+    "next"). A tap on the picture, or a move, closes it. Returns whether it shows."""
+    state = STATE
+    assert state is not None
+    views = next((zooms for name, _point, zooms in PLACES if name == state.place), [])
+    arrival = (state.place, state.landed_at)
+    shows = len(views) > 1 and state.stop == len(views) - 1 and state.dive is None and not state.advanced_open \
+        and imgui.get_time() - state.landed_at > END_CARD_SECONDS and state.end_card_closed != arrival
+    if not shows:
+        return False
+    tour = state.place
+    next_name = NEXT_TOURS.get((tour, views[-1][0]), "")
+    next_views = next((zooms for name, _point, zooms in PLACES if name == next_name), None)
+    margin = em_size(MARGIN_EM)
+    width = w - 2 * margin if narrow else min(em_size(END_CARD_EM), w - 2 * margin)
+    size = state.end_card_size  # measured at the last frame: the card sits on the bar
+    begin_over_picture("##end card", imgui.ImVec2(top_left.x + (w - width) / 2, bar_top - margin - size.y),
+                       imgui.ImVec2(width, 0), TOUR_CARD_ALPHA)
+    centered_text("The end of", imgui.get_style_color_vec4(imgui.Col_.text_disabled))
+    imgui.push_font(rich_md.get_font(rich_md.MarkdownFontSpec(bold_=True)).font, imgui.get_style().font_size_base)
+    centered_text(tour, imgui.get_style_color_vec4(imgui.Col_.text))
+    imgui.pop_font()
+    centered_text(f"a tour by {tour_author(tour)}", GOLD)
+    imgui.spacing()
+    push_thumb_padding(narrow)
+    if imgui.button(f"{icons_fontawesome_6.ICON_FA_ROTATE_RIGHT}  Replay"):
+        state.playing = True
+        state.go_to((*views[0][4], views[0][0]), views[0][1], tour, stop=0)
+    same_line_if_fits(f"{SHARE_GLYPH}  Share this tour")
+    if family_button(SHARE_GLYPH, "Share this tour"):
+        state.tour_shared_at = share_or_copy(tour_link(tour), tour)
+    if tour in my_tours():
+        same_line_if_fits(f"{PROPOSE_GLYPH}  Propose…")
+        if family_button(PROPOSE_GLYPH, "Propose…"):
+            state.propose_tour = tour
+    if next_views is not None:
+        label = f"Next tour: {next_name}  {icons_fontawesome_6.ICON_FA_CARET_RIGHT}"
+        same_line_if_fits(label)
+        if accent_button(label):
+            state.playing = True
+            state.go_to((*next_views[0][4], next_views[0][0]), next_views[0][1], next_name, stop=0)
+    imgui.pop_style_var()
+    link_note(state.tour_shared_at, "Link copied: whoever opens it plays this tour", "The copy failed")
+    state.end_card_size = end_over_picture()
+    return True
+
+
+def push_thumb_padding(narrow: bool) -> None:
+    """On a phone, the next buttons are as tall as the bar's: a thumb's size. To be closed with pop_style_var()."""
+    padding = imgui.get_style().frame_padding
+    if narrow:
+        padding = imgui.ImVec2(padding.x, max(padding.y, (BAR_TAP_PX - imgui.get_font_size()) / 2))
+    imgui.push_style_var(imgui.StyleVar_.frame_padding, padding)
+
+
+def centered_text(text: str, color: imgui.ImVec4) -> None:
+    """A line, centered in the panel"""
+    imgui.set_cursor_pos_x((imgui.get_window_width() - imgui.calc_text_size(text).x) / 2)
+    imgui.text_colored(color, text)
+
+
+def shared_banner(top_left: imgui.ImVec2, w: int, narrow: bool) -> float:
+    """At the top, for a tour opened from a link: "<tour>", "a tour by <author>, shared with you", Save to my tours
+    (a new tour), and x. Once saved: "Saved in My tours", a moment. Returns its bottom (the top, when it is closed)."""
+    state = STATE
+    assert state is not None
+    saved = imgui.get_time() - state.shared_saved_at < SAVED_SECONDS
+    if not state.banner_tour or (not state.shared_tour and state.shared_saved_at > 0 and not saved):
+        state.banner_tour = ""
+        return top_left.y
+    margin = em_size(MARGIN_EM)
+    width = w - 2 * margin if narrow else min(em_size(BANNER_EM), w - 2 * margin)
+    begin_over_picture("##shared banner", imgui.ImVec2(top_left.x + (w - width) / 2, top_left.y + margin),
+                       imgui.ImVec2(width, 0), TOUR_CARD_ALPHA)
+    close = imgui.get_frame_height()
+    imgui.push_font(rich_md.get_font(rich_md.MarkdownFontSpec(bold_=True)).font, imgui.get_style().font_size_base)
+    imgui.align_text_to_frame_padding()
+    imgui.text(f"{icons_fontawesome_6.ICON_FA_MAP}  {state.banner_tour}")
+    imgui.pop_font()
+    imgui.same_line(imgui.get_window_width() - imgui.get_style().window_padding.x - close)
+    if imgui.button(f"{icons_fontawesome_6.ICON_FA_XMARK}##close banner", (close, close)):
+        state.banner_tour = ""  # the tour stays among the places, until the page reloads
+    if saved:
+        imgui.text_disabled(f"{icons_fontawesome_6.ICON_FA_CHECK}  Saved in My tours")
+    else:
+        imgui.text_disabled("a tour by ")
+        imgui.same_line(0, 0)
+        imgui.text_colored(GOLD, tour_author(state.banner_tour))
+        imgui.same_line(0, 0)
+        imgui.text_disabled(", shared with you.")
+        push_thumb_padding(narrow)
+        if state.shared_tour and accent_button(f"{icons_fontawesome_6.ICON_FA_FLOPPY_DISK}  Save to my tours"):
+            state.banner_tour = state.shared_tour
+            state.save_shared_tour()
+        imgui.pop_style_var()
+    return top_left.y + margin + end_over_picture().y
+
+
+def propose_dialog(top_left: imgui.ImVec2, w: int, narrow: bool) -> None:
+    """"Propose this tour…": what happens (a GitHub issue, an account needed), the name to credit, a word for Pascal,
+    then Open GitHub. The issue opens in a new tab; a tour too long for its address goes to the clipboard."""
+    state = STATE
+    assert state is not None
+    name = state.propose_tour
+    if not name:
+        return
+    margin = em_size(MARGIN_EM)
+    width = w - 2 * margin if narrow else min(em_size(PROPOSE_EM), w - 2 * margin)
+    top = top_left.y + em_size(3 if narrow else 6)
+    begin_over_picture("##propose", imgui.ImVec2(top_left.x + (w - width) / 2, top), imgui.ImVec2(width, 0),
+                       TOUR_CARD_ALPHA)
+    close = imgui.get_frame_height()
+    imgui.push_font(rich_md.get_font(rich_md.MarkdownFontSpec(bold_=True)).font, imgui.get_style().font_size_base)
+    imgui.align_text_to_frame_padding()
+    imgui.text(f"{PROPOSE_GLYPH}  Propose \"{name}\"")
+    imgui.pop_font()
+    imgui.same_line(imgui.get_window_width() - imgui.get_style().window_padding.x - close)
+    if imgui.button(f"{icons_fontawesome_6.ICON_FA_XMARK}##close propose", (close, close)) or \
+            imgui.is_key_pressed(imgui.Key.escape):
+        state.propose_tour = ""
+    imgui.push_style_color(imgui.Col_.text, imgui.get_style_color_vec4(imgui.Col_.text_disabled))
+    imgui.text_wrapped("It opens a new issue in pthom/mandeltour on GitHub, with your tour in it (a GitHub account "
+                       "is needed). Pascal may add it to the tours, with your name.")
+    imgui.pop_style_color()
+    field = imgui.get_content_region_avail().x
+    imgui.text_disabled("Credited as")
+    imgui.set_next_item_width(field)
+    changed, state.author = imgui.input_text_with_hint("##credited as", ANONYMOUS, state.author)
+    if changed:
+        hello_imgui.save_lasting_pref(AUTHOR_PREF, state.author)
+    imgui.text_disabled("A word for Pascal (optional)")
+    lines = imgui.get_text_line_height() * 2 + imgui.get_style().frame_padding.y * 2
+    _, state.proposal_word = imgui.input_text_multiline("##word", state.proposal_word, (field, lines))
+    steps = tour_steps(name)
+    author = state.author.strip() or ANONYMOUS
+    link = link_to(TOUR_PARAM, tour_as_text(name, state.author.strip(), steps), drop=(VIEW_PARAM,))
+    url, data_apart = proposal(name, author, state.proposal_word, steps, link)
+    if accent_button(f"Open GitHub  {icons_fontawesome_6.ICON_FA_ARROW_UP_RIGHT_FROM_SQUARE}"):
+        if data_apart:  # the issue asks for it: it goes to the clipboard
+            imgui.set_clipboard_text(data_apart)
+        if not IN_BROWSER:
+            webbrowser.open(url)
+        state.propose_tour, state.proposal_word = "", ""
+    imgui_touch.set_item_opens_url(url)  # in a browser, opened from the tap's own handler
+    imgui.same_line()
+    imgui.align_text_to_frame_padding()
+    imgui.text_disabled(f"{len(steps)} views, {len(link) / 1000:.1f} KB")
+    if data_apart:
+        imgui.text_disabled("A long tour: its views go to your clipboard, to paste in the issue.")
+    end_over_picture()
 
 
 def tour_chip(top_left: imgui.ImVec2, right_end: float) -> float:
@@ -2024,8 +2702,6 @@ def tour_chip(top_left: imgui.ImVec2, right_end: float) -> float:
         imgui.same_line()
         imgui.align_text_to_frame_padding()
         imgui.text_disabled(step)
-    if imgui.get_time() - state.paste_failed_at < 3:
-        imgui.set_tooltip("The clipboard holds no location (a text with re=, im= and width=).")
     size = end_over_picture()
     return top_left.y + margin + size.y
 
@@ -2047,7 +2723,7 @@ def depth_chip(right: float, top: float) -> float:
     draw_list.add_text((low.x, y - imgui.get_text_line_height() / 2), imgui.IM_COL32(255, 255, 255, 255), text)
     x0 = low.x + content.x - line
     x_double = x0 + line * DOUBLE_ENDS / GAUGE_DECADES
-    draw_list.add_line((x0, y), (x_double, y), imgui.IM_COL32(255, 255, 255, 255), 3)  # where every engine works
+    draw_list.add_line((x0, y), (x_double, y), imgui.IM_COL32(255, 255, 255, 255), 3)  # where every strategy works
     draw_list.add_line((x_double, y), (x0 + line, y), imgui.IM_COL32(255, 170, 0, 255), 3)  # the perturbation only
     depth = min(max(math.log10(WHOLE_SET[2] / state.width), 0), GAUGE_DECADES)
     draw_list.add_circle_filled((x0 + line * depth / GAUGE_DECADES, y), em_size(0.35), imgui.IM_COL32(255, 255, 255,
@@ -2088,6 +2764,7 @@ def advanced_panel(left: float, right: float, bar_top: float, narrow: bool) -> N
     state = STATE
     assert state is not None
     if not state.advanced_open:
+        state.place_card_open = False
         return
     if imgui.is_key_pressed(imgui.Key.escape):
         state.advanced_open = False
@@ -2105,27 +2782,27 @@ def advanced_panel(left: float, right: float, bar_top: float, narrow: bool) -> N
         imgui.text_disabled(time_text(0))
         if state.picked_gpu and not state.on_gpu and GPU is not None:  # beyond the GPU's iterations
             imgui.push_style_color(imgui.Col_.text, imgui.get_style_color_vec4(imgui.Col_.text_disabled))
-            imgui.text_wrapped(f"The GPU draws up to {GPU.max_iter:,} iterations here: {state.engine.name} draws "
+            imgui.text_wrapped(f"The GPU draws up to {GPU.max_iter:,} iterations here: {state.strategy.name} draws "
                                "this view.".replace(",", " "))
             imgui.pop_style_color()
     else:
         imgui.align_text_to_frame_padding()
         imgui.text("Two strategies: pick each one at the top of its half")
-    for side, engine in enumerate([state.engine] + ([state.other] if state.other is not None else [])):
+    for side, strategy in enumerate([state.strategy] + ([state.other] if state.other is not None else [])):
         if needs_all_pixels(side):
             if state.other is not None:
                 imgui.align_text_to_frame_padding()
-                imgui.text(f"{engine.short}:")
+                imgui.text(f"{strategy.short}:")
                 imgui.same_line()
-            all_pixels_control(side, engine, em_size(17))
+            all_pixels_control(side, strategy, em_size(17))
     split = state.other is not None
     if imgui.checkbox("Split: compare two strategies", split)[0]:
         if split:
             state.other, state.automatic = None, state.automatic_before_split
-        else:  # a second engine draws the right part of the picture
+        else:  # a second strategy draws the right part of the picture
             state.automatic_before_split, state.automatic, state.picked_gpu = state.automatic, False, False
-            fallback = ENGINES[3] if state.engine is not ENGINES[3] else ENGINES[2]
-            state.other = fallback if KERNELS is not None else ENGINES[1 - ENGINES.index(state.engine)]
+            fallback = STRATEGIES[3] if state.strategy is not STRATEGIES[3] else STRATEGIES[2]
+            state.other = fallback if KERNELS is not None else STRATEGIES[1 - STRATEGIES.index(state.strategy)]
 
     heading("Settings")
     imgui.set_next_item_width(em_size(7 if narrow else 9))
@@ -2142,22 +2819,66 @@ def advanced_panel(left: float, right: float, bar_top: float, narrow: bool) -> N
     palette_swatches()
 
     heading("This view")
-    place = where_we_are()
-    if imgui.button(f"{icons_fontawesome_6.ICON_FA_BOOKMARK}  Add to my places"):
-        known = place not in (PLACES[0][0], "Uncharted waters")
-        state.new_view = [place if known else "", "", ""]
-        imgui.open_popup("add view")
-    add_view_popup(narrow)
-    imgui.same_line()
-    if imgui.button(f"{icons_fontawesome_6.ICON_FA_COPY}  Copy its location"):
-        imgui.set_clipboard_text(state.location_text())
-        state.copied_at = imgui.get_time()
-    if imgui.get_time() - state.copied_at < 1.5:
-        imgui.set_tooltip("Copied")
-    else:
-        imgui.set_item_tooltip("This view as a line of text: its center, its width, its iterations.\n"
-                               "\"Paste a location\", in the places' menu, travels there.")
+    save_label, build_label, share_label = f"{icons_fontawesome_6.ICON_FA_BOOKMARK}  Save this place", \
+        f"{icons_fontawesome_6.ICON_FA_MAP}  Build a tour…", f"{SHARE_GLYPH}  Share this view"
+    opened = state.place_card_open
+    if opened:
+        imgui.push_style_color(imgui.Col_.button, imgui.ImVec4(ACCENT.x, ACCENT.y, ACCENT.z, 0.45))
+    if imgui.button(save_label):  # one view, to My places
+        state.place_card_open = not state.place_card_open
+    if opened:
+        imgui.pop_style_color()
+    same_line_if_fits(build_label)
+    if imgui.button(build_label):  # several views, to My tours
+        state.tour_card_open, state.tour_card_folded, state.advanced_open = True, False, False
+        state.focus_tour_name = not state.new_view[0] and not narrow
+    same_line_if_fits(share_label)
+    if family_button(SHARE_GLYPH, "Share this view"):  # a link to this view: on a phone, the share sheet
+        state.copied_at = share_or_copy(link_to(VIEW_PARAM, state.view_text(), drop=(TOUR_PARAM,)), where_we_are())
+    link_note(state.copied_at, "Link copied: paste it anywhere to come back here",
+              "The copy failed: the page's address is this view's link")
+    if imgui.get_time() - state.place_saved_at < PLACE_SAVED_SECONDS:
+        imgui.text_disabled(f"{icons_fontawesome_6.ICON_FA_CHECK}  Saved in My places, in the places menu")
     state.advanced_size = end_over_picture()
+    if state.place_card_open:
+        panel_top = bar_top - (0 if narrow else em_size(MARGIN_EM)) - size.y
+        place_card(left if narrow else right - state.place_card_size.x, panel_top, right - left, narrow)
+
+
+def place_card(left: float, panel_top: float, panel_width: float, narrow: bool) -> None:
+    """"Save this place", above Advanced: this view alone, with a name and a note, to My places"""
+    state = STATE
+    assert state is not None
+    style = imgui.get_style()
+    width = panel_width if narrow else em_size(PLACE_CARD_EM)
+    top = panel_top - em_size(MARGIN_EM) - state.place_card_size.y
+    begin_over_picture("##place card", imgui.ImVec2(left, top), imgui.ImVec2(width, 0), TOUR_CARD_ALPHA)
+    close = imgui.get_frame_height()
+    imgui.push_font(rich_md.get_font(rich_md.MarkdownFontSpec(bold_=True)).font, imgui.get_style().font_size_base)
+    imgui.align_text_to_frame_padding()
+    imgui.text(f"{icons_fontawesome_6.ICON_FA_BOOKMARK}  Save this place")
+    imgui.pop_font()
+    imgui.same_line()
+    imgui.text_disabled(f"zoom {depth_text(state.width)}")
+    imgui.same_line(imgui.get_window_width() - style.window_padding.x - close)
+    if imgui.button(f"{icons_fontawesome_6.ICON_FA_XMARK}##close place", (close, close)):
+        state.place_card_open = False
+    field = imgui.get_content_region_avail().x
+    imgui.set_next_item_width(field)
+    _, state.new_place[0] = imgui.input_text_with_hint("##place name", "Name, e.g. A blue spiral", state.new_place[0])
+    imgui.set_next_item_width(field)
+    _, state.new_place[1] = imgui.input_text_with_hint("##place note", "A note (optional)", state.new_place[1])
+    name = state.new_place[0].strip()
+    taken = any(title == name for title, _point, _zooms in PLACES)  # a place or a tour of that name
+    imgui.begin_disabled(not name or taken)
+    if accent_button("Save"):
+        state.save_place(name, state.new_place[1].strip())
+        state.new_place, state.place_card_open, state.place_saved_at = ["", ""], False, imgui.get_time()
+    imgui.end_disabled()
+    imgui.same_line()
+    imgui.align_text_to_frame_padding()
+    imgui.text_disabled("This name is taken" if taken else "Goes to My places")
+    state.place_card_size = end_over_picture()
 
 
 def needs_all_pixels(side: int) -> bool:
@@ -2169,8 +2890,8 @@ def needs_all_pixels(side: int) -> bool:
     return not (side == 0 and state.on_gpu) and (computing or (side < len(state.shrinks) and state.shrinks[side] > 1))
 
 
-def all_pixels_control(side: int, engine: Engine, width: float) -> None:
-    """For one engine's picture, when the budget did not afford all its pixels: a button to compute them, then
+def all_pixels_control(side: int, strategy: Strategy, width: float) -> None:
+    """For one strategy's picture, when the budget did not afford all its pixels: a button to compute them, then
     their progress and a button to cancel"""
     state = STATE
     assert state is not None
@@ -2180,14 +2901,14 @@ def all_pixels_control(side: int, engine: Engine, width: float) -> None:
         imgui.progress_bar(job.fraction, (width - em_size(5), 0), f"{job.fraction:.0%}, {seconds_left:.0f} s left")
         imgui.same_line()
         if imgui.button("Cancel", (em_size(4.4), 0)):
-            job.steps.close()  # the engine stops there
+            job.steps.close()  # the strategy stops there
             state.all_pixels, state.painted = None, None  # and the coarse picture comes back
             state.cancelled = (job.wanted, side)  # it will not start again by itself
     elif state.where is not None:
         imgui.begin_disabled(job is not None)  # one at a time
-        seconds = state.all_pixels_seconds(engine) or 0.0
+        seconds = state.all_pixels_seconds(strategy) or 0.0
         if imgui.button(f"All the pixels (about {seconds:.0f} s)", (width, 0)):
-            state.start_all_pixels(side, engine)
+            state.start_all_pixels(side, strategy)
         imgui.end_disabled()
 
 
@@ -2201,13 +2922,13 @@ def split_pickers(top_left: imgui.ImVec2, w: int, top: float, right_end: float, 
         width = state.side_widths[side]
         left = max(min((x0 + x1 - width) / 2, x1 - width - inset), x0 + inset)  # centered in its half, inside it
         begin_over_picture(f"##side {side}", imgui.ImVec2(left, top))
-        engines = [state.engine, state.other]
-        menu_button(engines[side].short if narrow else engines[side].name, f"engine {side}", upwards=False)
-        chosen = engine_menu(f"engine {side}", engines[side], engines[1 - side], narrow)
-        if chosen is not engines[side]:
+        strategies = [state.strategy, state.other]
+        menu_button(strategies[side].short if narrow else strategies[side].name, f"strategy {side}", upwards=False)
+        chosen = split_strategy_menu(f"strategy {side}", strategies[side], strategies[1 - side], narrow)
+        if chosen is not strategies[side]:
             state.explained = chosen  # the explanations follow the strategy, when it changes
             if side == 0:
-                state.engine = chosen
+                state.strategy = chosen
             else:
                 state.other = chosen
         text = time_text(side, short=narrow)
@@ -2237,7 +2958,7 @@ def depth_gauge(right: float, top: float, bottom: float) -> None:
 
     draw_list.add_rect_filled((right - em_size(4.6), top - em_size(0.8)), (right, bottom + em_size(0.8)),
                               imgui.IM_COL32(0, 0, 0, 170), em_size(0.4))
-    draw_list.add_line((x, top), (x, y_of(DOUBLE_ENDS)), white, 3)  # where every engine works
+    draw_list.add_line((x, top), (x, y_of(DOUBLE_ENDS)), white, 3)  # where every strategy works
     draw_list.add_line((x, y_of(DOUBLE_ENDS)), (x, bottom), orange, 3)  # the perturbation only
     depth = math.log10(WHOLE_SET[2] / state.width)
     for decade in (DOUBLE_ENDS, *range(20, GAUGE_DECADES + 1, 10)):  # the end of double, then every 10 decades
@@ -2278,24 +2999,24 @@ def explanations() -> None:
     rich_md.render_this_file("View")
     if imgui.collapsing_header("The view's code"):
         rich_md.render_this_file("View#code")
-    if imgui.begin_tab_bar("##engines"):
-        follow = state.explained is not state.shown_tab  # the engine changed: its tab comes forward
-        for engine in ENGINES:
-            flags = imgui.TabItemFlags_.set_selected if follow and engine is state.explained else 0
-            if imgui.begin_tab_item(engine.name, None, flags)[0]:
+    if imgui.begin_tab_bar("##strategies"):
+        follow = state.explained is not state.shown_tab  # the strategy changed: its tab comes forward
+        for strategy in STRATEGIES:
+            flags = imgui.TabItemFlags_.set_selected if follow and strategy is state.explained else 0
+            if imgui.begin_tab_item(strategy.name, None, flags)[0]:
                 if not follow:
-                    state.explained = state.shown_tab = engine  # the tab open, or just clicked by the reader
-                elif engine is state.explained:
-                    state.shown_tab = engine
-                rich_md.render_this_file(engine.section)
+                    state.explained = state.shown_tab = strategy  # the tab open, or just clicked by the reader
+                elif strategy is state.explained:
+                    state.shown_tab = strategy
+                rich_md.render_this_file(strategy.section)
                 if imgui.collapsing_header("Its code"):
-                    rich_md.render_this_file(engine.section + "#code")
-                    if engine.cpp_region:
+                    rich_md.render_this_file(strategy.section + "#code")
+                    if strategy.cpp_region:
                         if imgui.collapsing_header("run_in_bands: in bands, from several threads"):
                             rich_md.render_this_file("Bands")
                             rich_md.render_this_file("Bands#code")
                         rich_md.render("### The C++ loop")
-                        rich_md.render_file(str(HERE / "mandel_kernels.cpp"), engine.cpp_region)
+                        rich_md.render_file(str(HERE / "mandel_kernels.cpp"), strategy.cpp_region)
                         rich_md.render_this_file("Pattern")
                 imgui.end_tab_item()
         imgui.end_tab_bar()
@@ -2488,10 +3209,26 @@ def picker_hint(narrow: bool) -> None:
     draw_list.add_text((x + pad, y + pad), ink, text)
 
 
+def address_follows_view() -> None:
+    """In a browser, the page's address holds the view once it rests: a reload or a copied address comes back to it.
+    The page's entry in the history is replaced, not added: Back still leaves the page. A tour that plays is not at
+    rest: a reload during the opening tour plays it again."""
+    state = STATE
+    assert state is not None
+    if not IN_BROWSER or state.playing or state.dive or imgui.get_time() - state.moved_at < STILL_SECONDS:
+        return
+    view = state.view_text()
+    if view != state.view_in_address:
+        js.history.replaceState(js.history.state, "", link_to(VIEW_PARAM, view))
+        state.view_in_address = view
+
+
 def gui() -> None:
     global STATE
     if STATE is None:
         make_gpu()
+        if IN_BROWSER:  # my places, from the browser's storage: readable once the app runs
+            load_places()
         STATE = State()
     state = STATE
     available = imgui.get_content_region_avail()
@@ -2516,9 +3253,13 @@ def gui() -> None:
     margin = em_size(MARGIN_EM)
     bar_left, bar_right, bar_top = player_bar(top_left, w, h, narrow)
     advanced_panel(bar_left, bar_right, bar_top, narrow)
-    subtitles(top_left, w, bar_top, narrow)
-    top = top_left.y
-    if narrow:
+    ending = end_card(top_left, w, bar_top, narrow)  # in the subtitles' place
+    if not ending and not (narrow and state.tour_card_open and not state.tour_card_folded):  # the card hides them
+        subtitles(top_left, w, bar_top, narrow)
+    top = shared_banner(top_left, w, narrow)
+    if state.tour_card_open:  # "Build a tour", over the chips on a phone
+        top = tour_card(top_left, w, narrow, bar_top)
+    if narrow and not state.tour_card_open and not state.place_card_open and not state.banner_tour:
         depth_left = depth_chip(right, top_left.y)
         top = tour_chip(top_left, depth_left - margin)
         if state.gauge_open:  # opened from the depth chip, over the picture, with the zoom in words beside it
@@ -2527,7 +3268,7 @@ def gui() -> None:
                                imgui.ImVec2(w - em_size(4.6) - 3 * margin, 0))
             imgui.text_wrapped(zoom_in_words(state.width))
             end_over_picture()
-    else:
+    elif not narrow:
         depth_gauge(right - margin, top_left.y + em_size(1.6), bottom - em_size(1.6))
     if DEBUG_LINES:  # "&gpu_debug=1": the figures of the last pictures, drawn under the panels: taps go through
         draw_list = imgui.get_window_draw_list()
@@ -2543,6 +3284,8 @@ def gui() -> None:
             y += size
         imgui.pop_font()
     picker_hint(narrow)
+    propose_dialog(top_left, w, narrow)
+    address_follows_view()
     if state.other is not None and len(state.shrinks) > 1:
         split_pickers(top_left, w, top + margin, right - (0 if narrow else em_size(GAUGE_EM)) - margin, narrow)
 

@@ -20,8 +20,10 @@ PALETTE = "Night and gold"  # the tour's first palette
 CORNER = 0.22  # the corners' radius, as a share of the side: as macOS draws its icons
 DOCK_SQUARE = 824  # macOS's Dock: the rounded square inside the 1024 px canvas (Apple's grid), the rest transparent
 
-sys.path.insert(0, str(HERE / "src" / "mandeltour" / "tour"))
-import mandelbrot_engines as tour  # noqa: E402
+sys.path.insert(0, str(HERE / "src"))
+from mandeltour.tour_module import load_tour  # noqa: E402
+
+tour = load_tour()  # tour/mandeltour.py
 
 
 def main() -> None:

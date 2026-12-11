@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 TOUR = HERE / "src" / "mandeltour" / "tour"
-TOUR_IN_BUNDLE = "bindings/imgui_bundle/demos_python/playground/examples/explorables/mandelbrot_engines"
+TOUR_IN_BUNDLE = "bindings/imgui_bundle/demos_python/playground/examples/explorables/mandeltour"
 BROWSER_ONLY = {"manifest.json", "mandel_kernels.wasm", "mandel_kernels_standalone.wasm"}  # the playground's own files
 
 

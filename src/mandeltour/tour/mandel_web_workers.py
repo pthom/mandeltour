@@ -1,4 +1,4 @@
-"""Web Workers for mandelbrot_engines.py, in a browser: the C++ loops on all the cores of the machine.
+"""Web Workers for mandeltour.py, in a browser: the C++ loops on all the cores of the machine.
 
 In a browser, Python has one thread. But the page can start Web Workers, one per core but one: each runs
 mandel_workers.js, which loads the same C++ compiled as a standalone WebAssembly module, and computes bands of rows.
@@ -25,7 +25,7 @@ class WorkerJob:
         self.waiting = len(bands)
         self.total = len(bands)
         self.count, self.size2 = count, size2
-        self.finished: list[tuple[int, int]] = []  # the bands received, not yet taken by the engine
+        self.finished: list[tuple[int, int]] = []  # the bands received, not yet taken by the strategy
 
     def take_finished(self) -> list[tuple[int, int]]:
         bands, self.finished = self.finished, []

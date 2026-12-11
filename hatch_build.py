@@ -25,7 +25,7 @@ def platform_tag() -> str:
 
 
 def compile_kernel(source: Path, folder: Path) -> Path:
-    """The tour's commands (mandelbrot_engines.py, load_kernels()). On macOS, for the oldest system the wheel
+    """The tour's commands (mandeltour.py, load_kernels()). On macOS, for the oldest system the wheel
     claims."""
     folder.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":

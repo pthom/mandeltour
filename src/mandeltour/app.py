@@ -9,14 +9,14 @@ from importlib.metadata import version
 from pathlib import Path
 
 HERE = Path(__file__).parent
-TOUR = HERE / "tour"
 DOCK_ICON = HERE / "assets" / "dock_icon.png"  # macOS: with the margin of Apple's grid (make_icon.py)
 PYPI_URL = "https://pypi.org/pypi/mandeltour/json"  # its latest version: a newer one is told at the window's corner
 INI_FILENAME = "mandeltour.ini"  # the window's settings, in the user's settings folder
 MY_PLACES_FILENAME = "mandeltour_my_places.json"  # the places the user adds, in the same folder
 
-sys.path.insert(0, str(TOUR))  # the tour imports its modules by their names: mandel_webgl...
-import mandelbrot_engines as tour  # noqa: E402
+from mandeltour.tour_module import load_tour  # noqa: E402
+
+tour = load_tour()  # tour/mandeltour.py
 from imgui_bundle import ImVec2, hello_imgui, imgui, immapp  # noqa: E402
 from mandeltour.fit_window import fit_window  # noqa: E402
 
@@ -99,7 +99,7 @@ def set_macos_dock_icon() -> None:
 
 
 def main() -> None:
-    """The tour's own main() (tour/mandelbrot_engines.py: keep them alike at each sync), with mandeltour's settings
+    """The tour's own main() (tour/mandeltour.py: keep them alike at each sync), with mandeltour's settings
     folder and icons"""
     keep_my_places_in_user_folder()
     hello_imgui.add_assets_search_path(str(HERE / "assets"))  # its app_settings/icon.png: the window's icon

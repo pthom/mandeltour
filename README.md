@@ -32,7 +32,7 @@ Edit the files, then run it again. A C++ compiler is needed: the C++ strategies 
 
 The code, in `src/mandeltour/tour/`:
 
-- `mandelbrot_engines.py`: the tour: its interface, the tours and their texts, the four strategies, and their explanations.
+- `mandeltour.py`: the tour: its interface, the tours and their texts, the four strategies, and their explanations.
 - `mandel_kernels.cpp`: the C++ loops, plain and with perturbation (the deep zoom).
 - `mandel_shader.py`: the GPU's shader, which draws the tour.
 - `mandel_opengl.py`: runs the shader with OpenGL.

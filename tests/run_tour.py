@@ -16,7 +16,7 @@ from typing import Any
 
 os.environ.setdefault("HELLOIMGUI_TEST_HIDDEN_WINDOWS", "1")
 from mandeltour import app  # noqa: E402
-import mandelbrot_engines as tour  # noqa: E402  (app put the tour's folder on sys.path)
+tour = app.tour  # the tour's module (tour/mandeltour.py)
 from imgui_bundle import hello_imgui  # noqa: E402
 
 PLAY_SECONDS = 8.0  # the tour plays this long, then each panel shows for a second
@@ -62,7 +62,7 @@ def gui() -> None:
         PANELS[Test.panels_shown](state)
         Test.panels_shown += 1
     elif elapsed > PLAY_SECONDS + len(PANELS) + 1:
-        Test.outcome = {"frames": Test.frames, "gpu_frames": Test.gpu_frames, "engine": state.engine.name, "views_reached": state.stop,
+        Test.outcome = {"frames": Test.frames, "gpu_frames": Test.gpu_frames, "strategy": state.strategy.name, "views_reached": state.stop,
                         "kernels": getattr(tour.KERNELS, "_name", None), "my_places": str(tour.MY_PLACES_FILE),
                         "newer_version": app.NewerVersion.text}
         hello_imgui.get_runner_params().app_shall_exit = True
