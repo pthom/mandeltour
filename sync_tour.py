@@ -18,6 +18,7 @@ HERE = Path(__file__).parent
 TOUR = HERE / "src" / "mandeltour" / "tour"
 TOUR_IN_BUNDLE = "bindings/imgui_bundle/demos_python/playground/examples/explorables/mandeltour"
 BROWSER_ONLY = {"manifest.json", "mandel_kernels.wasm", "mandel_kernels_standalone.wasm"}  # the playground's own files
+AUTHOR_ONLY = {"promote_places.py"}  # the author's tool, which edits tours.json in the bundle
 
 
 def git(bundle: Path, *args: str) -> bytes:
@@ -32,7 +33,7 @@ def main() -> None:
     TOUR.mkdir(parents=True)
     for member in archive.getmembers():
         name = Path(member.name).name
-        if member.isfile() and name not in BROWSER_ONLY:
+        if member.isfile() and name not in BROWSER_ONLY | AUTHOR_ONLY:
             (TOUR / name).write_bytes(archive.extractfile(member).read())  # type: ignore[union-attr]
     (TOUR / "SYNCED_FROM").write_text(f"{commit}\n")
     on_remote = git(bundle, "branch", "-r", "--contains", commit).strip()
