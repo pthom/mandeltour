@@ -28,16 +28,16 @@ cd mandeltour
 uv run mandeltour
 ```
 
-Edit the files, then run it again. A C++ compiler is needed: the C++ strategies compile `mandel_kernels.cpp` at the first run.
+Edit the files, then run it again. A C++ compiler is needed: the C++ strategies compile `tour_kernels.cpp` at the first run.
 
 The code, in `src/mandeltour/tour/`:
 
 - `mandeltour.py`: the tour: its interface, the tours and their texts, the four strategies, and their explanations.
-- `mandel_kernels.cpp`: the C++ loops, plain and with perturbation (the deep zoom).
-- `mandel_shader.py`: the GPU's shader, which draws the tour.
-- `mandel_opengl.py`: runs the shader with OpenGL.
+- `tour_kernels.cpp`: the C++ loops, plain and with perturbation (the deep zoom).
+- `tour_shader.py`: the GPU's shader, which draws the tour.
+- `tour_opengl.py`: runs the shader with OpenGL.
 
-The browser's own files are there too: `mandel_webgl.py` (the shader with WebGL), `mandel_web_workers.py` and `mandel_workers.js` (all the cores, as Web Workers).
+The browser's own files are there too: `tour_webgl.py` (the shader with WebGL), `tour_web_workers.py` and `tour_workers.js` (all the cores, as Web Workers).
 
 `src/mandeltour/app.py` only runs the tour.
 

@@ -14,7 +14,7 @@ D, I, PTR = ctypes.c_double, ctypes.c_int, ctypes.c_void_p
 
 def main() -> None:
     tour = files("mandeltour") / "tour"
-    name = "mandel_kernels_prebuilt" + (".dll" if sys.platform == "win32" else ".so")
+    name = "tour_kernels_prebuilt" + (".dll" if sys.platform == "win32" else ".so")
     kernels = ctypes.CDLL(str(tour / name))
     pixel = 3.0 / WIDTH
     x0, y0 = -2.25 + pixel / 2, HEIGHT / 2 * pixel - pixel / 2  # the center of the top left pixel

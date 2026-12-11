@@ -11,7 +11,7 @@ MODULE_NAME = "mandeltour_tour"
 
 def load_tour() -> ModuleType:
     """The tour's module, loaded once. Its folder goes on sys.path: the tour imports its modules by their names
-    (mandel_webgl, mandel_facts...)."""
+    (tour_webgl, tour_facts...)."""
     if MODULE_NAME in sys.modules:
         return sys.modules[MODULE_NAME]
     sys.path.insert(0, str(TOUR))
