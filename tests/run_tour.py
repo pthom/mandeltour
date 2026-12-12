@@ -24,6 +24,8 @@ PANELS = [lambda state: setattr(state, "notes_open", True),  # the explanations,
           lambda state: setattr(state, "notes_open", False),
           lambda state: setattr(state, "facts_open", True),  # the facts, with their pictures
           lambda state: setattr(state, "facts_open", False),
+          lambda state: setattr(state, "tour_card_open", True),  # Build a tour
+          lambda state: setattr(state, "tour_card_open", False),
           lambda state: setattr(state, "advanced_open", True)]
 
 
@@ -38,6 +40,12 @@ class FakePyPI(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002 (the base class's name)
         pass
+
+
+def proposal_url() -> str:
+    """Propose's address for the first tour of tours.json: a new discussion in pthom/mandeltour, with the tour's link"""
+    first_tour = json.loads(tour.TOURS_FILE.read_text())["tours"][0]
+    return str(tour.proposal(first_tour, "test", "a word", tour.PAGE_URL)[0])
 
 
 class Test:
@@ -65,7 +73,8 @@ def gui() -> None:
         Test.outcome = {"frames": Test.frames, "gpu_frames": Test.gpu_frames, "strategy": state.strategy.name,
                         "views_reached": state.stop,
                         "kernels": getattr(tour.KERNELS, "_name", None), "my_places": str(tour.MY_PLACES_FILE),
-                        "newer_version": app.NewerVersion.text}
+                        "newer_version": app.NewerVersion.text, "proposal": proposal_url()}
+        print("Propose:", Test.outcome["proposal"][:110], "...", flush=True)
         hello_imgui.get_runner_params().app_shall_exit = True
 
 
@@ -77,11 +86,13 @@ app.INI_FILENAME = "mandeltour_test.ini"
 app.main()
 settings = Path(hello_imgui.ini_folder_location(hello_imgui.IniFolderType.app_user_config_folder))
 (settings / app.INI_FILENAME).unlink(missing_ok=True)
-print(json.dumps(Test.outcome, indent=1))
+print(json.dumps({key: value for key, value in Test.outcome.items() if key != "proposal"}, indent=1))
 ok = ("tour_kernels_prebuilt" in str(Test.outcome.get("kernels"))  # the wheel's kernels: nothing compiled
       and Test.outcome.get("gpu_frames", 0) > 0  # PyOpenGL and the shader work
       and (Test.outcome.get("views_reached") or 0) >= 1  # the tour played past its first view
       and Test.outcome.get("my_places", "").startswith(str(settings))
-      and "9.9.9" in Test.outcome.get("newer_version", ""))
+      and "9.9.9" in Test.outcome.get("newer_version", "")
+      and Test.outcome.get("proposal", "").startswith("https://github.com/pthom/mandeltour/discussions/new")
+      and "codeballads.studio/mandeltour/" in Test.outcome.get("proposal", ""))  # the tour's link, in the body
 print("OK" if ok else "FAILED")
 sys.exit(0 if ok else 1)
