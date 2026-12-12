@@ -18,7 +18,7 @@ Without uv: `pip install mandeltour`, then `mandeltour`.
 
 ## In a browser
 
-The same program runs in a browser, on [Pyodide](https://pyodide.org): [the tour on its own page](https://imgui-bundle.pages.dev/mandeltour/).
+The same program runs in a browser, on [Pyodide](https://pyodide.org): [the tour on its own page](https://codeballads.studio/mandeltour/).
 
 ## Hack it
 

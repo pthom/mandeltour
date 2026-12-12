@@ -18,7 +18,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/pthom/mandeltour"
-"In a browser" = "https://imgui-bundle.pages.dev/mandeltour/"
+"In a browser" = "https://codeballads.studio/mandeltour/"
 "Dear ImGui Bundle" = "https://github.com/pthom/imgui_bundle"
 
 [project.scripts]
